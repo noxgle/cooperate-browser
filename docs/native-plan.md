@@ -1,0 +1,94 @@
+# F0: Native control plane — feasibility gate (branch `poc/native-control-plane`)
+
+Date: 2026-09-24. Question: can the MCP tool surface be served on a **normal**
+Firefox (no `--marionette`, no geckodriver, `navigator.webdriver === false`)
+without forking Firefox?
+
+## Verdict: CONDITIONAL GO
+
+- **F1–F3 + F5 (tabs, navigation, read, waits, screenshots, downloads): GO**
+  via a signed/self-hosted WebExtension (MV3) + Native Messaging host (Python).
+  All needed APIs exist in stock Firefox and leave page fingerprint untouched.
+- **F4 (click/fill/type/scroll): GO WITH DOCUMENTED LIMITS.**
+  `chrome.debugger` (the only extension route to trusted CDP input) is
+  **not implemented** in Firefox — Bugzilla 1316741, status NEW, 9 years open,
+  "DevTools has currently no plans to enable this API".
+  So native input = synthetic JS events via `scripting.executeScript`
+  (works for ordinary forms; detectable by sophisticated bot detection;
+  no true hover/focus semantics; no `about:` pages).
+  **Trusted widget-level input still requires Marionette (fallback) or a fork.**
+  This was the pre-accepted F0 outcome; no hacky workaround will be attempted.
+
+## Capability matrix (sources: MDN, Extension Workshop, Bugzilla 1316741)
+
+| Tool | Stock extension API | Fingerprint effect | Verdict |
+|---|---|---|---|
+| `list_windows/list_tabs` | `windows.getAll`, `tabs.query` (+`tabs` perm) | none | GO |
+| `get_active_tab` | `tabs.query({active:true})` | none | GO |
+| `activate_tab` | `tabs.update(id,{active:true})` + `windows.update(focused)` | none | GO |
+| `open_tab/close_tab` | `tabs.create/remove` | none | GO |
+| `navigate/reload/go_back/go_forward` | `tabs.update({url})/reload/goBack/goForward` | none | GO |
+| `get_page_info` | `tabs.get` (url/title) | none | GO |
+| `get_visible_text` | `scripting.executeScript` (innerText) | content script injected (page-visible only via DOM side effects we cause) | GO |
+| `get_accessibility_tree` | same DOM/ARIA adapter as PoC (no native AX API for extensions) | same as above | GO (same limits) |
+| `find_elements` | `scripting.executeScript` (querySelector) | same as above | GO |
+| `click/fill/type` | synthetic `el.click()/sendKeys-via-value+bubbling` | `isTrusted=false` | GO WITH LIMITS |
+| `press_key` | synthetic KeyboardEvent | `isTrusted=false` | GO WITH LIMITS |
+| `scroll` | `window.scrollTo/scrollIntoView` via scripting | none observable | GO |
+| `wait_for_navigation` | `webNavigation.onCompleted/onHistoryStateUpdated` events | none | GO (better than polling) |
+| `wait_for_element/dom_change` | content-script MutationObserver + messaging | none | GO |
+| `screenshot` | `tabs.captureVisibleTab` (needs `<all_urls>` or host perm) | none | GO (visible tab only) |
+| `downloads` | `downloads` API | none | GO (F5) |
+| trusted mouse/keyboard | `chrome.debugger` — NOT in Firefox | n/a | **NO (fork or Marionette fallback)** |
+| `about:`/system pages | match patterns exclude them | n/a | NO (documented) |
+
+## Install / distribution path (no flags, no fork)
+
+1. Extension: MV3, permissions `tabs`, `windows`, `webNavigation`,
+   `scripting`, `downloads`, `nativeMessaging` + host permissions
+   (`<all_urls>` preferred for PoC; narrow later). Signed via AMO
+   (self-hosted signed channel) for permanent install on Release;
+   `about:debugging` temporary install for dev loop.
+2. Native host: Python stdio JSON (Native Messaging framing: u32 length +
+   UTF-8 JSON), manifest in `~/.mozilla/native-messaging-hosts/ffmcp.json`
+   pointing at the venv/python script. Host speaks the same Backend
+   protocol as the MCP bridge subprocess boundary.
+3. MCP bridge selects backend via `FF_BACKEND=native|marionette`
+   (default `marionette` until F5 parity passes; `native` requires the
+   extension+host installed, otherwise fail-fast with setup instructions).
+
+## F1 status (2026-09-24): DONE, parity 4/4 live
+
+`list/get/activate/open/close` work natively end-to-end (TS→host→ws→extension→
+`tabs` API) with identical semantics to Marionette, proven by
+`FF_PARITY_BACKENDS=marionette,native PARITY_LIVE=1 npx vitest run tests/parity`
+(4/4). Two spike fixes worth remembering: extension_pages CSP must allow
+`connect-src ws://127.0.0.1:8765` (else the socket silently never opens), and
+`tabs.open` must await `onUpdated(status=complete)` to match `driver.get`
+semantics. Dev install was scripted via `driver.installAddon` (temporary);
+production path = AMO signing (see `native/README.md`).
+
+## Architecture on this branch
+
+```
+AI Agent → MCP tools (unchanged surface, src/mcp/tools/*)
+                ↓ Backend interface (src/firefox/backends/backend.ts)
+      ┌─────────┴──────────┐
+      ▼                    ▼
+MarionetteBackend    NativeBackend
+(selenium → gecko)   (stdio → Python host → extension → page)
+      │                    │
+      └─ parity harness (tests/parity/*, same expectations) ─┘
+```
+
+MarionetteBackend stays the **regression oracle**; NativeBackend migrates
+phase by phase (F1→F5). Unmigrated tools route to MarionetteBackend in dev
+(`FF_BACKEND=native` + per-tool fallback map), never in daily-driver mode.
+
+## Risks carried forward
+
+- Synthetic input limits (documented, accepted by stakeholder).
+- Extension review/signing latency for install path.
+- `<all_urls>` permission UX (scary prompt; narrow to user allowlist later).
+- One session per Firefox still applies (extension port model: single host
+  connection; second MCP host gets a clear error, same as Marionette).

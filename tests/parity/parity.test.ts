@@ -1,0 +1,50 @@
+import { describe, it, expect } from "vitest";
+import { backendNamesFromEnv, createBackend } from "../../src/firefox/backends/index.js";
+import type { BackendName } from "../../src/firefox/backends/backend.js";
+
+/**
+ * Parity harness: the SAME expectations run against every backend listed in
+ * FF_PARITY_BACKENDS (default: marionette only). Requires a live Firefox:
+ * - marionette: geckodriver --connect-existing (GECKODRIVER_URL)
+ * - native: extension + Python host installed (FF_NATIVE_PYTHON)
+ * Skipped unless PARITY_LIVE=1.
+ */
+const LIVE = process.env.PARITY_LIVE === "1";
+const backends = backendNamesFromEnv();
+
+describe.each(backends.map((b): [BackendName] => [b]))("parity [%s]", (name) => {
+  const backend = createBackend(name);
+
+  it("lists pre-existing tabs with url+title", async () => {
+    if (!LIVE) return;
+    await backend.ensureConnected();
+    try {
+      const tabs = await backend.listTabs();
+      expect(tabs.length).toBeGreaterThan(0);
+      for (const t of tabs) {
+        expect(typeof t.id).toBe("string");
+        expect(typeof t.url).toBe("string");
+        expect(typeof t.title).toBe("string");
+      }
+    } finally {
+      await backend.disconnect();
+    }
+  });
+
+  it("open → activate → close roundtrip", async () => {
+    if (!LIVE) return;
+    await backend.ensureConnected();
+    try {
+      const before = await backend.listTabs();
+      const opened = await backend.openTab("https://example.com/");
+      expect(opened.url).toContain("example.com");
+      const active = await backend.activateTab({ tabId: opened.id });
+      expect(active.id).toBe(opened.id);
+      await backend.closeTab({ tabId: opened.id });
+      const after = await backend.listTabs();
+      expect(after.length).toBe(before.length);
+    } finally {
+      await backend.disconnect();
+    }
+  });
+});
