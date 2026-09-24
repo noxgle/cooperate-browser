@@ -76,6 +76,16 @@ Semantics fix required: history ops must await `onUpdated(complete)` like
 (caught by parity, fixed in extension). Non-http(s) `nav.go` is refused
 explicitly. Parity suite now covers F1+F2 on both backends (6/6 live).
 
+## F3 status (2026-09-24): DONE, parity 8/8 live
+
+`page.info/text/snapshot` via `tabs.get` + `scripting.executeScript`
+(pure funcs, args-passed limits). Snapshot reuses the PoC DOM/ARIA adapter
+selector set, so node shape matches Marionette; UID assignment + snapshot
+generation live in TS (`NativeBackend.snapshotGen`, bumped on snapshot and
+every tab/navigation op — parity with `contexts.bumpSnapshot`). Restricted
+pages (no host perm, e.g. `about:blank`) degrade gracefully to empty text /
+`readyState: unknown` instead of throwing. Parity suite covers F1–F3 (8/8).
+
 ## Architecture on this branch
 
 ```

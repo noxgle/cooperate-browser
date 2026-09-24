@@ -28,6 +28,9 @@ function todo(phase: string, op: string): Error {
 export class NativeBackend implements Backend {
   readonly name: BackendName = "native";
   private client: NativeHostClient | null = null;
+  // Own snapshot generation (parity with contexts.bumpSnapshot): element
+  // UIDs are single-snapshot; navigation/tab ops invalidate them.
+  private snapshotGen = 1;
 
   async ensureConnected(): Promise<void> {
     if (this.client) return;
@@ -70,37 +73,68 @@ export class NativeBackend implements Backend {
   }
   async openTab(url?: string): Promise<TabInfo> {
     const res = await this.need().call("tabs.open", { url });
+    this.snapshotGen += 1;
     return res.tab as TabInfo;
   }
   async closeTab(ref?: TabRef): Promise<{ closed: TabInfo; active: TabInfo | null }> {
     const res = await this.need().call("tabs.close", { ...(ref ?? {}) });
+    this.snapshotGen += 1;
     return res as unknown as { closed: TabInfo; active: TabInfo | null };
   }
 
   // --- F2: navigation ---
   async navigate(url: string, tabId?: string): Promise<TabInfo | null> {
     const res = await this.need().call("nav.go", { url, tabId });
+    this.snapshotGen += 1;
     return (res.tab ?? null) as TabInfo | null;
   }
   async reload(tabId?: string): Promise<void> {
     await this.need().call("nav.reload", { ...(tabId ? { tabId } : {}) });
+    this.snapshotGen += 1;
   }
   async goBack(tabId?: string): Promise<void> {
     await this.need().call("nav.back", { ...(tabId ? { tabId } : {}) });
+    this.snapshotGen += 1;
   }
   async goForward(tabId?: string): Promise<void> {
     await this.need().call("nav.forward", { ...(tabId ? { tabId } : {}) });
+    this.snapshotGen += 1;
   }
 
   // --- F3: inspection ---
-  getPageInfo(): Promise<PageInfo> {
-    throw todo("F3", "getPageInfo");
+  async getPageInfo(): Promise<PageInfo> {
+    const res = await this.need().call("page.info", {});
+    return res as unknown as PageInfo;
   }
-  getVisibleText(): Promise<TextResult> {
-    throw todo("F3", "getVisibleText");
+  async getVisibleText(maxChars?: number): Promise<TextResult> {
+    const res = await this.need().call("page.text", { ...(maxChars ? { maxChars } : {}) });
+    return res as unknown as TextResult;
   }
-  getAccessibilitySnapshot(): Promise<AccessibilitySnapshot> {
-    throw todo("F3", "getAccessibilitySnapshot");
+  async getAccessibilitySnapshot(): Promise<AccessibilitySnapshot> {
+    const res = await this.need().call("page.snapshot", {});
+    this.snapshotGen += 1;
+    const gen = this.snapshotGen;
+    const raw = Array.isArray(res.nodes) ? (res.nodes as Array<Record<string, unknown>>) : [];
+    const nodes = raw.map((n, i) => ({ ...n, uid: `e${gen}-${i}` }));
+    return {
+      snapshotId: gen,
+      url: String(res.url ?? ""),
+      title: String(res.title ?? ""),
+      truncated: Boolean(res.truncated),
+      nodes: nodes as AccessibilitySnapshot["nodes"],
+      mode: "dom-aria-adapter",
+      note: "Limited DOM/ARIA adapter via extension scripting (same limits as Marionette path); UIDs expire with snapshotId.",
+    };
+  }
+
+  /** Current snapshot generation (used by F4 element registry). */
+  currentSnapshot(): number {
+    return this.snapshotGen;
+  }
+
+  /** Invalidate element UIDs (call after tab/navigation ops). */
+  bumpSnapshot(): void {
+    this.snapshotGen += 1;
   }
 
   // --- F4: interaction ---

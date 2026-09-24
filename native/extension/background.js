@@ -41,7 +41,7 @@ async function allTabs() {
 async function dispatch(method, p) {
   switch (method) {
     case "host.hello":
-      return { extension: "ffmcp-native/0.2.0", methods: ["tabs.list", "tabs.activate", "tabs.open", "tabs.close", "nav.go", "nav.reload", "nav.back", "nav.forward"] };
+      return { extension: "ffmcp-native/0.3.0", methods: ["tabs.list", "tabs.activate", "tabs.open", "tabs.close", "nav.go", "nav.reload", "nav.back", "nav.forward", "page.info", "page.text", "page.snapshot"] };
     case "tabs.list": {
       return { tabs: await allTabs() };
     }
@@ -104,6 +104,90 @@ async function dispatch(method, p) {
       await waitForLoad(Number(id), 10000).catch(() => undefined);
       return { ok: true };
     }
+    case "page.info": {
+      const tab = await needTab(p);
+      let readyState = "unknown";
+      try {
+        const r = await browser.scripting.executeScript({
+          target: { tabId: Number(tab.id) },
+          func: () => document.readyState,
+        });
+        if (r && r[0]) readyState = String(r[0].result);
+      } catch (_) { /* about:/restricted pages: no scripting */ }
+      return { url: tab.url, title: tab.title, readyState, tabId: tab.id };
+    }
+    case "page.text": {
+      const tab = await needTab(p);
+      const limit = Math.min(Math.max(p.maxChars || 12000, 100), 50000);
+      let raw = "";
+      try {
+        const r = await browser.scripting.executeScript({
+          target: { tabId: Number(tab.id) },
+          func: () => {
+            const b = document.body;
+            if (!b) return document.title || "";
+            return ((b.innerText || b.textContent) || "").trim();
+          },
+        });
+        if (r && r[0]) raw = String(r[0].result || "");
+      } catch (_) { /* restricted page */ }
+      return {
+        url: tab.url, title: tab.title,
+        chars: raw.length, truncated: raw.length > limit,
+        text: raw.length > limit ? raw.slice(0, limit) : raw,
+      };
+    }
+    case "page.snapshot": {
+      const tab = await needTab(p);
+      const limit = Math.min(Math.max(p.maxNodes || 300, 10), 1000);
+      let nodes = [];
+      let hitLimit = false;
+      try {
+        const r = await browser.scripting.executeScript({
+          target: { tabId: Number(tab.id) },
+          args: [limit],
+          func: (maxNodes) => {
+            const els = Array.from(document.querySelectorAll("a,button,input,select,textarea,[role],[tabindex],h1,h2,h3"));
+            const out = [];
+            const seen = new Set();
+            for (const el of els) {
+              if (out.length >= maxNodes) break;
+              try {
+                const rc = el.getBoundingClientRect();
+                const visible = !!(rc && (rc.width > 0 || rc.height > 0));
+                const role = el.getAttribute("role") || (() => {
+                  const t = (el.tagName || "").toLowerCase();
+                  if (t === "a") return "link";
+                  if (t === "button") return "button";
+                  if (t === "input") return el.getAttribute("type") || "textbox";
+                  if (t === "select") return "combobox";
+                  if (t === "textarea") return "textbox";
+                  if (t === "h1" || t === "h2" || t === "h3") return "heading";
+                  return t;
+                })();
+                const name = (el.getAttribute("aria-label") || el.getAttribute("alt") || el.getAttribute("placeholder") || el.getAttribute("value") || el.innerText || el.textContent || "").trim().slice(0, 120);
+                const key = el.tagName + ":" + name + ":" + (el.getAttribute("href") || "");
+                if (seen.has(key)) continue;
+                seen.add(key);
+                out.push({
+                  tag: (el.tagName || "").toLowerCase(), role, name,
+                  text: ((el.innerText || el.textContent) || "").trim().slice(0, 160),
+                  visible, disabled: !!(el.hasAttribute && el.hasAttribute("disabled")),
+                  href: el.getAttribute("href") || undefined,
+                  type: el.getAttribute("type") || undefined,
+                });
+              } catch (e) { /* skip dying node */ }
+            }
+            return { nodes: out, hitLimit: els.length > maxNodes };
+          },
+        });
+        if (r && r[0] && r[0].result) {
+          nodes = r[0].result.nodes || [];
+          hitLimit = !!r[0].result.hitLimit;
+        }
+      } catch (_) { /* restricted page: empty snapshot */ }
+      return { url: tab.url, title: tab.title, truncated: hitLimit, nodes };
+    }
     case "tabs.close": {
       const tabs = await allTabs();
       let target = null;
@@ -121,12 +205,16 @@ async function dispatch(method, p) {
 }
 
 async function needTabId(p) {
+  return (await needTab(p)).id;
+}
+
+async function needTab(p) {
   const tabs = await allTabs();
   const target = p.tabId !== undefined
     ? tabs.find((t) => t.id === String(p.tabId))
     : tabs.find((t) => t.active) || tabs[0];
   if (!target) throw new Error("no tabs available");
-  return target.id;
+  return target;
 }
 
 function waitForLoad(tabId, timeoutMs) {

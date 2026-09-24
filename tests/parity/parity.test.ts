@@ -52,6 +52,28 @@ describe.each(backends.map((b): [BackendName] => [b]))("parity [%s]", (name) => 
     }
   });
 
+  it("page info + visible text + snapshot", async () => {
+    if (!LIVE) return;
+    await backend.ensureConnected();
+    try {
+      const opened = await backend.openTab("https://example.com/");
+      const info = await backend.getPageInfo();
+      expect(info.url).toContain("example.com");
+      expect(info.title.length).toBeGreaterThan(0);
+      expect(typeof info.readyState).toBe("string");
+      const text = await backend.getVisibleText(2000);
+      expect(text.text).toContain("Example Domain");
+      expect(text.truncated).toBe(false);
+      const snap = await backend.getAccessibilitySnapshot();
+      expect(snap.mode).toBe("dom-aria-adapter");
+      expect(snap.nodes.length).toBeGreaterThan(0);
+      expect(snap.nodes[0].uid).toMatch(/^e\d+-\d+$/);
+      await backend.closeTab({ tabId: opened.id });
+    } finally {
+      await backend.disconnect();
+    }
+  });
+
   it("open → activate → close roundtrip", async () => {
     if (!LIVE) return;
     await backend.ensureConnected();
