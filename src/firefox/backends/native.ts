@@ -78,17 +78,18 @@ export class NativeBackend implements Backend {
   }
 
   // --- F2: navigation ---
-  navigate(): Promise<TabInfo | null> {
-    throw todo("F2", "navigate");
+  async navigate(url: string, tabId?: string): Promise<TabInfo | null> {
+    const res = await this.need().call("nav.go", { url, tabId });
+    return (res.tab ?? null) as TabInfo | null;
   }
-  reload(): Promise<void> {
-    throw todo("F2", "reload");
+  async reload(tabId?: string): Promise<void> {
+    await this.need().call("nav.reload", { ...(tabId ? { tabId } : {}) });
   }
-  goBack(): Promise<void> {
-    throw todo("F2", "goBack");
+  async goBack(tabId?: string): Promise<void> {
+    await this.need().call("nav.back", { ...(tabId ? { tabId } : {}) });
   }
-  goForward(): Promise<void> {
-    throw todo("F2", "goForward");
+  async goForward(tabId?: string): Promise<void> {
+    await this.need().call("nav.forward", { ...(tabId ? { tabId } : {}) });
   }
 
   // --- F3: inspection ---

@@ -41,7 +41,7 @@ async function allTabs() {
 async function dispatch(method, p) {
   switch (method) {
     case "host.hello":
-      return { extension: "ffmcp-native/0.1.0", methods: ["tabs.list", "tabs.activate", "tabs.open", "tabs.close"] };
+      return { extension: "ffmcp-native/0.2.0", methods: ["tabs.list", "tabs.activate", "tabs.open", "tabs.close", "nav.go", "nav.reload", "nav.back", "nav.forward"] };
     case "tabs.list": {
       return { tabs: await allTabs() };
     }
@@ -64,6 +64,46 @@ async function dispatch(method, p) {
       const fresh = await allTabs();
       return { tab: fresh.find((t) => t.id === String(created.id)) };
     }
+    case "nav.go": {
+      // navigate() rejects non-http(s) explicitly; tabs.update would fail opaquely.
+      if (!/^https?:\/\//i.test(p.url || "")) throw new Error(`refusing to navigate to non-http(s) URL: ${p.url}`);
+      const tabs = await allTabs();
+      const target = p.tabId !== undefined
+        ? tabs.find((t) => t.id === String(p.tabId))
+        : tabs.find((t) => t.active) || tabs[0];
+      if (!target) throw new Error("no tabs available");
+      await browser.tabs.update(Number(target.id), { url: p.url });
+      // Match Marionette driver.get: resolve after load commits (best-effort).
+      await waitForLoad(Number(target.id), 10000).catch(() => undefined);
+      const fresh = await allTabs();
+      return { tab: fresh.find((t) => t.id === target.id) };
+    }
+    case "nav.reload": {
+      const id = await needTabId(p);
+      await browser.tabs.reload(Number(id), p.bypassCache ? { bypassCache: true } : {});
+      await waitForLoad(Number(id), 10000).catch(() => undefined);
+      return { ok: true };
+    }
+    case "nav.back": {
+      const id = await needTabId(p);
+      try {
+        await browser.tabs.goBack(Number(id));
+      } catch (e) {
+        throw new Error(`no back history: ${e && e.message ? e.message : e}`);
+      }
+      await waitForLoad(Number(id), 10000).catch(() => undefined);
+      return { ok: true };
+    }
+    case "nav.forward": {
+      const id = await needTabId(p);
+      try {
+        await browser.tabs.goForward(Number(id));
+      } catch (e) {
+        throw new Error(`no forward history: ${e && e.message ? e.message : e}`);
+      }
+      await waitForLoad(Number(id), 10000).catch(() => undefined);
+      return { ok: true };
+    }
     case "tabs.close": {
       const tabs = await allTabs();
       let target = null;
@@ -78,6 +118,15 @@ async function dispatch(method, p) {
     default:
       throw new Error(`unknown method '${method}' (native backend migrates phase by phase; see docs/native-plan.md)`);
   }
+}
+
+async function needTabId(p) {
+  const tabs = await allTabs();
+  const target = p.tabId !== undefined
+    ? tabs.find((t) => t.id === String(p.tabId))
+    : tabs.find((t) => t.active) || tabs[0];
+  if (!target) throw new Error("no tabs available");
+  return target.id;
 }
 
 function waitForLoad(tabId, timeoutMs) {

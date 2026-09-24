@@ -68,6 +68,14 @@ without forking Firefox?
 semantics. Dev install was scripted via `driver.installAddon` (temporary);
 production path = AMO signing (see `native/README.md`).
 
+## F2 status (2026-09-24): DONE, parity 6/6 live
+
+`nav.go/reload/back/forward` via `tabs.update/reload/goBack/goForward`.
+Semantics fix required: history ops must await `onUpdated(complete)` like
+`driver.navigate().back()` blocks — without it `goBack` reads a stale URL
+(caught by parity, fixed in extension). Non-http(s) `nav.go` is refused
+explicitly. Parity suite now covers F1+F2 on both backends (6/6 live).
+
 ## Architecture on this branch
 
 ```

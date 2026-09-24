@@ -31,6 +31,27 @@ describe.each(backends.map((b): [BackendName] => [b]))("parity [%s]", (name) => 
     }
   });
 
+  it("navigate → reload → back → forward", async () => {
+    if (!LIVE) return;
+    await backend.ensureConnected();
+    try {
+      const opened = await backend.openTab("https://example.com/");
+      expect(opened.url).toContain("example.com");
+      const nav = await backend.navigate("https://www.wikipedia.org/", opened.id);
+      expect(nav?.url ?? "").toContain("wikipedia.org");
+      await backend.reload(opened.id);
+      await backend.goBack(opened.id);
+      const back = await backend.getActiveTab();
+      expect(back?.url ?? "").toContain("example.com");
+      await backend.goForward(opened.id);
+      const fwd = await backend.getActiveTab();
+      expect(fwd?.url ?? "").toContain("wikipedia.org");
+      await backend.closeTab({ tabId: opened.id });
+    } finally {
+      await backend.disconnect();
+    }
+  });
+
   it("open → activate → close roundtrip", async () => {
     if (!LIVE) return;
     await backend.ensureConnected();
