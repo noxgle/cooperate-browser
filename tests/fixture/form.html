@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>PoC Form Fixture</title></head>
+<body>
+  <h1>PoC login-like form (test data only)</h1>
+  <form id="f">
+    <label>Search <input id="q" name="q" placeholder="type here"></label>
+    <label>Notes <textarea id="notes" name="notes"></textarea></label>
+    <button id="go" type="button">Go</button>
+    <button id="toggle" type="button">Toggle extra</button>
+  </form>
+  <div id="out" aria-live="polite"></div>
+  <div style="height:2000px"></div>
+  <footer id="bottom">bottom marker</footer>
+  <script>
+    document.getElementById('go').addEventListener('click', () => {
+      const q = document.getElementById('q').value;
+      document.getElementById('out').textContent = 'hello:' + q;
+    });
+    document.getElementById('toggle').addEventListener('click', () => {
+      const d = document.createElement('p');
+      d.id = 'extra';
+      d.textContent = 'extra-node';
+      document.body.appendChild(d);
+    });
+  </script>
+</body>
+</html>

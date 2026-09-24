@@ -1,0 +1,10 @@
+# PoC only: never commit real profiles, logs with page content, or screenshots.
+node_modules/
+dist/
+logs/*.jsonl
+logs/.bridge-session-*.json
+!logs/.gitkeep
+profiles/
+*.log
+.env
+.DS_Store

@@ -1,0 +1,37 @@
+# Limitations (live PoC)
+
+This file is normative for the PoC: anything here is a boundary, not a roadmap.
+
+## Firefox / geckodriver
+
+- Firefox **must** be launched with `--marionette` (port 2828 unless `marionette.port` pref is changed). A normally-started Firefox without Marionette cannot be attached; the bridge fails fast with the exact start command.
+- Verified path is `geckodriver --connect-existing --marionette-port 2828 --port 4444` + selenium-webdriver `usingServer(GECKODRIVER_URL)`. Other transports were researched but not implemented in the PoC.
+- One bridge per Firefox instance. A second automation client (second bridge, DevTools remote session, competing driver) can steal/conflict the session. Zweryfikowane live 2026-09-24: druga sesja WebDrivera na tym samym geckodriverze dostaje `Session is already started`.
+- Martwe sesje (mostek ubity SIGKILL przez hosta MCP bez DELETE) blokowały slot na stałe — od tej wersji mostek trzyma lockfile `logs/.bridge-session-*.json` i przy starcie ubija sesję **tylko** gdy lockfile jest nasz, a PID właściciela nie żyje (zweryfikowane: headless `one run` pod rząd bez restartu geckodrivera). Żywego właściciela nigdy nie wywłaszcza — dostaje czytelny błąd.
+- Limity zaobserwowane po stronie klienta `one` (0.1.41), nie mostka: obrazek ze `screenshot` (base64 PNG) przekracza chunkowanie podglądu (`Separator is not found, and chunk exceed the limit`); zamykanie `one run` sypie `RuntimeError: Event loop is closed` i fałszywy exit code mimo wykonania zadania. Inspector/Claude nie mają tych limitów.
+- `--allow-system-access` (FF 138+) for parent-process/UI automation is **not** used by the PoC; browser-chrome control is out of scope.
+- Profile lock: never open the same profile in two Firefox processes. `--connect-existing` does not create a process, which is exactly why it preserves the hypothesis; a second `firefox -P same` would fail/lock.
+
+## Inspection / interaction
+
+- `get_accessibility_tree` is a **bounded DOM/ARIA adapter**, not a native accessibility tree. It collects `a,button,input,select,textarea,[role],[tabindex],h1-h3` up to `MAX_SNAPSHOT_NODES` (default 300). Shadow DOM, cross-origin frames, canvas-only UIs and full AX roles are not covered.
+- `get_visible_text` truncates at `MAX_TEXT_CHARS` (default 12 000) and reports `truncated:true` with total `chars`.
+- Element UIDs look like `e<snapshot>-<n>` and are **single-snapshot**: any navigation or explicit re-snapshot invalidates them. Stale use returns `stale element '…': DOM changed. Call find_elements again…`. Verified live in `scripts/e2e-interaction.mjs`.
+- `click` tries native click, then scroll-into-view + click, then `executeScript(click)` as a last resort. Pages that block synthetic events may still refuse the fallback click.
+- `type` uses keyboard events (`sendKeys`), optional per-char delay capped at 100 ms. `fill` sets value + fires `input/change` deterministically. Neither bypasses site-side bot detection.
+- `press_key` accepts selenium `Key` names case-insensitively (`Enter`, `ArrowDown`, …) or a single char. Unknown names error with the accepted list hint.
+- `scroll` supports page `x/y`, element-into-view, and `up/down` by pixels. No smooth-scroll choreography.
+- `screenshot` returns PNG base64 for the current tab only. Full-page stitching and element screenshots are not implemented.
+
+## Waits / sync
+
+- `wait_for_navigation` polls `document.readyState==='complete'` (+ optional `urlContains`). SPA route changes that never flip `readyState` must use `wait_for_dom_change`/`wait_for_element` instead.
+- `wait_for_element` = `until.elementLocated` + best-effort visibility + fresh `find_elements` UID. Hidden-but-present nodes with `visibleOnly:true` will time out by design.
+- `wait_for_dom_change` fingerprints `innerHTML.length + first 512 chars` of a selector (default `body`). Mutations confined beyond the first 512 chars that do not change length, or canvas/WebGL-only changes, are not detected. Timeouts are explicit errors, never silent.
+- No random sleeps. The only delay is the small controlled `ACTION_DELAY_MS` (default 120 ms) pacing between actions.
+
+## Security / privacy
+
+- The bridge has the full power of the attached Firefox profile (cookies, sessions). Run it only against a test profile or a profile you fully trust, on loopback (`127.0.0.1`), with a trusted MCP client.
+- Session logs redact `password/passwd/token/cookie/secret/authorization/sessionid` **key=value** pairs and JWT-shaped strings, and truncate details to 2000 chars. Free-text secrets without a key pattern are **not** magically redacted — never dictate real credentials through the agent during validation.
+- Screenshots and page text are returned to the agent, not written to disk by the bridge. Do not paste them into logs or issues.

@@ -1,0 +1,38 @@
+/**
+ * Central PoC configuration. Env-driven, no heavy config system.
+ *
+ * Required workflow:
+ *  1. `firefox --marionette [--marionette-port 2828] -P <profile>`
+ *  2. `geckodriver --connect-existing --marionette-port 2828 --port 4444`
+ *  3. `GECKODRIVER_URL=http://127.0.0.1:4444 npm start`
+ */
+export interface BridgeConfig {
+  geckodriverUrl: string;
+  marionettePort: number;
+  actionDelayMs: number;
+  defaultTimeoutMs: number;
+  maxTextChars: number;
+  maxSnapshotNodes: number;
+  sessionLogPath: string;
+  sessionId: string;
+}
+
+function num(env: string | undefined, fallback: number): number {
+  const v = Number(env);
+  return Number.isFinite(v) && v >= 0 ? v : fallback;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
+  const now = new Date().toISOString().replace(/[:.]/g, "-");
+  return {
+    geckodriverUrl: env.GECKODRIVER_URL ?? "http://127.0.0.1:4444",
+    marionettePort: num(env.MARIONETTE_PORT, 2828),
+    actionDelayMs: num(env.ACTION_DELAY_MS, 120),
+    defaultTimeoutMs: num(env.DEFAULT_TIMEOUT_MS, 10_000),
+    maxTextChars: num(env.MAX_TEXT_CHARS, 12_000),
+    maxSnapshotNodes: num(env.MAX_SNAPSHOT_NODES, 300),
+    sessionLogPath:
+      env.SESSION_LOG_PATH ?? `logs/session-${env.SESSION_ID ?? now}.jsonl`,
+    sessionId: env.SESSION_ID ?? `poc-${now}`,
+  };
+}

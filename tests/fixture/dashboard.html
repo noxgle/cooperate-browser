@@ -1,0 +1,17 @@
+<!doctype html>
+<html lang="pl">
+<head><meta charset="utf-8"><title>PoC Dashboard Fixture</title></head>
+<body>
+  <h1>PoC dashboard (strefa zalogowana)</h1>
+  <p id="marker">Zalogowany jako: <b id="who">?</b></p>
+  <button id="logout" type="button">Wyloguj (test)</button>
+  <script>
+    if (localStorage.getItem('poc-logged-in') !== '1') location.href = 'login.html';
+    document.getElementById('who').textContent = localStorage.getItem('poc-user') || 'poc-tester';
+    document.getElementById('logout').addEventListener('click', () => {
+      localStorage.removeItem('poc-logged-in');
+      location.href = 'login.html';
+    });
+  </script>
+</body>
+</html>
