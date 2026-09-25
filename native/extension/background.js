@@ -6,6 +6,10 @@
 const WS_URL = "ws://127.0.0.1:8765";
 let ws = null;
 let retryMs = 1000;
+// Global UID sequence: uids must be unique per snapshot ACROSS finds
+// (per-find indexing collides: #q and #go would both be e2-0 and
+// querySelector would resolve the wrong node).
+let uidSeq = 0;
 
 function log(...args) {
   console.log("[ffmcp-native]", ...args);
@@ -41,7 +45,7 @@ async function allTabs() {
 async function dispatch(method, p) {
   switch (method) {
     case "host.hello":
-      return { extension: "ffmcp-native/0.3.0", methods: ["tabs.list", "tabs.activate", "tabs.open", "tabs.close", "nav.go", "nav.reload", "nav.back", "nav.forward", "page.info", "page.text", "page.snapshot"] };
+      return { extension: "ffmcp-native/0.4.0", methods: ["tabs.list", "tabs.activate", "tabs.open", "tabs.close", "nav.go", "nav.reload", "nav.back", "nav.forward", "page.info", "page.text", "page.snapshot", "dom.find", "dom.act", "dom.get", "page.scroll"] };
     case "tabs.list": {
       return { tabs: await allTabs() };
     }
@@ -187,6 +191,167 @@ async function dispatch(method, p) {
         }
       } catch (_) { /* restricted page: empty snapshot */ }
       return { url: tab.url, title: tab.title, truncated: hitLimit, nodes };
+    }
+    case "dom.find": {
+      // F4: stamp data-ffmcp-uid so later dom.act can resolve the same node.
+      // Synthetic-only world (F0 verdict): no trusted refs possible here.
+      const tab = await needTab(p);
+      const uidBase = uidSeq;
+      const r = await browser.scripting.executeScript({
+        target: { tabId: Number(tab.id) },
+        args: [{ strategy: p.strategy, selector: p.selector, max: Math.min(p.max || 20, 50), visibleOnly: !!p.visibleOnly, snapId: String(p.snapId || "0"), uidBase }],
+        func: (opts) => {
+          const by = (strategy, sel, root) => {
+            const doc = root || document;
+            switch (strategy) {
+              case "xpath": {
+                const it = document.evaluate(sel, doc, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+                const out = [];
+                for (let i = 0; i < it.snapshotLength; i++) out.push(it.snapshotItem(i));
+                return out;
+              }
+              case "id": return doc.getElementById(sel) ? [doc.getElementById(sel)] : [];
+              case "name": return Array.from(doc.getElementsByName(sel));
+              case "tag": return Array.from(doc.getElementsByTagName(sel));
+              case "linkText": return Array.from(doc.querySelectorAll("a")).filter((a) => (a.innerText || "").trim() === sel);
+              case "partialLinkText": return Array.from(doc.querySelectorAll("a")).filter((a) => (a.innerText || "").includes(sel));
+              default: return Array.from(doc.querySelectorAll(sel));
+            }
+          };
+          const short = (s, n) => {
+            const t = String(s || "").replace(/\s+/g, " ").trim();
+            return t.length > n ? t.slice(0, n) + "…" : t;
+          };
+          let found = [];
+          try {
+            found = by(opts.strategy, opts.selector, document);
+          } catch (e) {
+            throw new Error(`bad selector (${opts.strategy}): ${e.message}`);
+          }
+          const out = [];
+          // uidBase comes from the background-side global sequence
+          // (content funcs must stay pure/serializable).
+          for (let i = 0; i < found.length && out.length < opts.max; i++) {
+            const el = found[i];
+            if (!(el instanceof Element)) continue;
+            try {
+              if (opts.visibleOnly) {
+                const rc = el.getBoundingClientRect();
+                if (!rc || (rc.width === 0 && rc.height === 0)) continue;
+              }
+              const uid = `e${opts.snapId}-${opts.uidBase + out.length}`;
+              el.setAttribute("data-ffmcp-uid", uid);
+              let text = short(el.innerText || el.textContent, 120);
+              if (!text && el.tagName === "INPUT") {
+                text = short(`${el.getAttribute("placeholder") || ""} ${el.value || ""} ${el.name || ""}`, 120);
+              }
+              out.push({
+                uid, strategy: opts.strategy, selector: opts.selector, index: i,
+                tag: (el.tagName || "").toLowerCase(), text,
+              });
+            } catch (e) { /* skip dying node */ }
+          }
+          return { count: found.length, elements: out };
+        },
+      });
+      const payload = (r && r[0] && r[0].result) || { count: 0, elements: [] };
+      uidSeq += (payload.elements || []).length;
+      return { snapshotId: Number(p.snapId || 0), ...payload };
+    }
+    case "dom.act": {
+      const tab = await needTab(p);
+      const r = await browser.scripting.executeScript({
+        target: { tabId: Number(tab.id) },
+        args: [{ uid: p.uid, action: p.action, value: p.value || "", key: p.key || "", submit: !!p.submit, clearFirst: !!p.clearFirst }],
+        func: (opts) => {
+          const el = opts.uid ? document.querySelector(`[data-ffmcp-uid="${opts.uid}"]`) : null;
+          const fire = (target, type, init) => target.dispatchEvent(new (type.startsWith("key") ? KeyboardEvent : type.startsWith("mouse") || type === "click" ? MouseEvent : Event)(type, { bubbles: true, cancelable: true, ...(init || {}) }));
+          const setNativeValue = (node, v) => {
+            const proto = node.tagName === "TEXTAREA" ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+            const desc = Object.getOwnPropertyDescriptor(proto, "value");
+            if (desc && desc.set) desc.set.call(node, v);
+            else node.value = v;
+            node.dispatchEvent(new Event("input", { bubbles: true }));
+            node.dispatchEvent(new Event("change", { bubbles: true }));
+          };
+          const focusables = () => Array.from(document.querySelectorAll("a[href],button,input,select,textarea,[tabindex]")).filter((n) => !n.disabled && n.getBoundingClientRect().width > 0);
+          if (opts.action === "press" && !opts.uid) {
+            const t = document.activeElement && document.activeElement !== document.body ? document.activeElement : document.body;
+            if (opts.key === "Tab") {
+              const f = focusables();
+              const i = f.indexOf(document.activeElement);
+              const next = f[(i + 1) % Math.max(f.length, 1)];
+              if (next) next.focus();
+              return { ok: true };
+            }
+            fire(t, "keydown", { key: opts.key });
+            fire(t, "keypress", { key: opts.key });
+            fire(t, "keyup", { key: opts.key });
+            return { ok: true };
+          }
+          if (!el) throw new Error(`stale element '${opts.uid}': DOM changed. Call find_elements again and use a fresh uid.`);
+          switch (opts.action) {
+            case "scrollIntoView":
+              el.scrollIntoView({ block: "center" });
+              return { ok: true };
+            case "click":
+              try { el.focus(); } catch (e) { /* not focusable */ }
+              fire(el, "mouseover", {});
+              fire(el, "mousedown", { button: 0 });
+              fire(el, "mouseup", { button: 0 });
+              fire(el, "click", { button: 0 });
+              return { ok: true };
+            case "fill":
+              try { el.focus(); } catch (e) { /* ignore */ }
+              setNativeValue(el, opts.value);
+              return { ok: true };
+            case "type": {
+              try { el.focus(); } catch (e) { /* ignore */ }
+              if (opts.clearFirst) setNativeValue(el, "");
+              const cur = ("value" in el) ? String(el.value || "") : (el.textContent || "");
+              setNativeValue(el, cur + opts.value);
+              if (opts.submit) fire(el, "keydown", { key: "Enter" });
+              return { ok: true };
+            }
+            case "press":
+              try { el.focus(); } catch (e) { /* ignore */ }
+              fire(el, "keydown", { key: opts.key });
+              fire(el, "keypress", { key: opts.key });
+              fire(el, "keyup", { key: opts.key });
+              return { ok: true };
+            default:
+              throw new Error(`unknown dom.act action '${opts.action}'`);
+          }
+        },
+      });
+      const res = r && r[0] && r[0].result;
+      if (!res || !res.ok) throw new Error(`dom.act failed: ${JSON.stringify(res)}`);
+      return { ok: true };
+    }
+    case "dom.get": {
+      const tab = await needTab(p);
+      const r = await browser.scripting.executeScript({
+        target: { tabId: Number(tab.id) },
+        args: [{ uid: p.uid }],
+        func: (opts) => {
+          const el = document.querySelector(`[data-ffmcp-uid="${opts.uid}"]`);
+          if (!el) throw new Error(`stale element '${opts.uid}'`);
+          return { value: ("value" in el) ? String(el.value ?? "") : (el.textContent || ""), tag: (el.tagName || "").toLowerCase() };
+        },
+      });
+      return (r && r[0] && r[0].result) || { value: "" };
+    }
+    case "page.scroll": {
+      const tab = await needTab(p);
+      await browser.scripting.executeScript({
+        target: { tabId: Number(tab.id) },
+        args: [{ x: p.x || 0, y: p.y || 0, dy: p.dy || 0 }],
+        func: (opts) => {
+          if (opts.dy) window.scrollBy(0, opts.dy);
+          else window.scrollTo(opts.x, opts.y);
+        },
+      });
+      return { ok: true };
     }
     case "tabs.close": {
       const tabs = await allTabs();

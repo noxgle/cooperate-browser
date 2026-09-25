@@ -86,6 +86,20 @@ every tab/navigation op — parity with `contexts.bumpSnapshot`). Restricted
 pages (no host perm, e.g. `about:blank`) degrade gracefully to empty text /
 `readyState: unknown` instead of throwing. Parity suite covers F1–F3 (8/8).
 
+## F4 status (2026-09-24): DONE, parity 10/10 live
+
+`dom.find/act/get` + `page.scroll` via content scripting with synthetic
+events (focus + mouseover/down/up/click, native value setter + input/change,
+KeyboardEvent trio, programmatic Tab focus stepping). UID addressing via
+`data-ffmcp-uid` stamped at find time; TS registry enforces single-snapshot
+validity with the same stale message as Marionette.
+Real bug caught by parity: per-find UID indexing collided across finds
+(#q and #go both `e2-0`, clicks landing on the wrong node) — fixed with a
+background-side global UID sequence. Parity suite covers F1–F4 (10/10 live).
+F0 limits stand: `isTrusted=false`, no `about:` pages, Tab stepping is
+emulated. Port-8901 scare during testing turned out to be stale-profile
+cruft, not a Firefox restriction (verified clean: 8901 works).
+
 ## Architecture on this branch
 
 ```

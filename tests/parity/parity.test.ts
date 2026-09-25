@@ -74,6 +74,29 @@ describe.each(backends.map((b): [BackendName] => [b]))("parity [%s]", (name) => 
     }
   });
 
+  it("find → type → fill → click → verify (synthetic input)", async () => {
+    if (!LIVE) return;
+    // Needs the local fixture server: python3 -m http.server 8901 --directory tests/fixture
+    await backend.ensureConnected();
+    try {
+      const opened = await backend.openTab("http://127.0.0.1:8901/form.html");
+      const q = await backend.findElements("css", "#q", { max: 2 });
+      expect(q.elements.length).toBeGreaterThan(0);
+      await backend.typeText(q.elements[0].uid, "parity-query", { clearFirst: true });
+      const notes = await backend.findElements("css", "#notes", { max: 2 });
+      await backend.fill(notes.elements[0].uid, "parity-note");
+      const go = await backend.findElements("css", "#go", { max: 2 });
+      await backend.click(go.elements[0].uid);
+      const text = await backend.getVisibleText(3000);
+      expect(text.text).toContain("hello:parity-query");
+      await backend.pressKey("Tab");
+      await backend.scroll({ kind: "direction", direction: "down", amount: 400 });
+      await backend.closeTab({ tabId: opened.id });
+    } finally {
+      await backend.disconnect();
+    }
+  });
+
   it("open → activate → close roundtrip", async () => {
     if (!LIVE) return;
     await backend.ensureConnected();

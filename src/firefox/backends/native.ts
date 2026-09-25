@@ -137,24 +137,71 @@ export class NativeBackend implements Backend {
     this.snapshotGen += 1;
   }
 
-  // --- F4: interaction ---
-  findElements(): Promise<{ snapshotId: number; count: number; elements: FoundElement[] }> {
-    throw todo("F4", "findElements");
+  // --- F4: interaction (synthetic events; see F0 verdict) ---
+  private registry = new Map<string, number>();
+
+  private checkUid(uid: string): void {
+    const gen = this.registry.get(uid);
+    if (gen === undefined || gen !== this.snapshotGen) {
+      this.registry.delete(uid);
+      throw new Error(`stale element '${uid}': DOM changed. Call find_elements again and use a fresh uid (snapshot ${this.snapshotGen}).`);
+    }
   }
-  click(): Promise<void> {
-    throw todo("F4", "click");
+
+  async findElements(
+    strategy: LocatorStrategy,
+    selector: string,
+    opts?: { max?: number; visibleOnly?: boolean },
+  ): Promise<{ snapshotId: number; count: number; elements: FoundElement[] }> {
+    const res = await this.need().call("dom.find", {
+      strategy, selector,
+      ...(opts?.max ? { max: opts.max } : {}),
+      ...(opts?.visibleOnly ? { visibleOnly: true } : {}),
+      snapId: this.snapshotGen,
+    });
+    const elements = ((res.elements ?? []) as FoundElement[]).map((e) => ({ ...e, snapshotId: this.snapshotGen }));
+    for (const e of elements) this.registry.set(e.uid, this.snapshotGen);
+    return { snapshotId: this.snapshotGen, count: Number(res.count ?? 0), elements };
   }
-  typeText(): Promise<void> {
-    throw todo("F4", "typeText");
+
+  async click(uid: string): Promise<void> {
+    this.checkUid(uid);
+    await this.need().call("dom.act", { uid, action: "click" });
   }
-  fill(): Promise<void> {
-    throw todo("F4", "fill");
+  async typeText(uid: string, text: string, opts?: { submit?: boolean; clearFirst?: boolean; charDelayMs?: number }): Promise<void> {
+    this.checkUid(uid);
+    void opts?.charDelayMs; // synthetic path has no per-char pacing; delay lives in bridge pacing
+    await this.need().call("dom.act", {
+      uid, action: "type", value: text,
+      ...(opts?.submit ? { submit: true } : {}),
+      ...(opts?.clearFirst ? { clearFirst: true } : {}),
+    });
   }
-  pressKey(): Promise<void> {
-    throw todo("F4", "pressKey");
+  async fill(uid: string, value: string): Promise<void> {
+    this.checkUid(uid);
+    await this.need().call("dom.act", { uid, action: "fill", value });
   }
-  scroll(): Promise<void> {
-    throw todo("F4", "scroll");
+  async pressKey(key: string, uid?: string): Promise<void> {
+    if (uid) this.checkUid(uid);
+    await this.need().call("dom.act", { action: "press", key, ...(uid ? { uid } : {}) });
+  }
+  async scroll(target: ScrollTarget): Promise<void> {
+    if (target.kind === "element") {
+      this.checkUid(target.uid);
+      await this.need().call("dom.act", { uid: target.uid, action: "scrollIntoView" });
+    } else if (target.kind === "direction") {
+      const dy = (target.amount ?? 600) * (target.direction === "down" ? 1 : -1);
+      await this.need().call("page.scroll", { dy });
+    } else {
+      await this.need().call("page.scroll", { x: target.x ?? 0, y: target.y ?? 0 });
+    }
+  }
+
+  /** Read back an input value (verification helper; extension-side). */
+  async readValue(uid: string): Promise<string> {
+    this.checkUid(uid);
+    const res = await this.need().call("dom.get", { uid });
+    return String(res.value ?? "");
   }
 
   // --- F5: waits + screenshot ---
