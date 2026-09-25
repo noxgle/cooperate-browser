@@ -149,6 +149,17 @@ cascades of misleading "extension not connected" errors. Fixed by design:
   `instanceAmbiguous` with an `xprop _NET_WM_PID` hint when >1 runs.
   Verified live: 1 instance clean, 2 instances flagged with both profiles.
 
+## ESR daily-driver installer (2026-09-25): DONE, verified end-to-end
+
+`scripts/install-esr.sh` (user-local `~/apps`, no sudo, idempotent):
+ESR 140.16.0 SHA256-verified → test profile + signatures-off user.js →
+versioned XPI → `policies.json` force-install → headless verify (native
+backend sees tabs, extension connected). **No AMO needed on this path.**
+Install-script lessons: newer ESR ships `.tar.xz` (probe both); `head -1`
+in `set -euo pipefail` dies by SIGPIPE (use `grep -m1`/python, no pipes);
+CRLF in SHA256SUMS breaks `$` anchors; `set -e` + `| head` masks real RCs
+(always capture the callee's exit code, not the pager's).
+
 ## Architecture on this branch
 
 ```

@@ -25,14 +25,25 @@ FF_PARITY_BACKENDS=marionette,native PARITY_LIVE=1 npx vitest run tests/parity
 Env: `FF_NATIVE_PYTHON=python3` (default), `FF_NATIVE_WS_PORT=8765` (extension
 + host must agree; extension CSP `connect-src` must allow the port).
 
-## Production install path (no flags ever)
+## Production install path (no flags ever, no AMO)
 
-1. Sign the extension via AMO (self-hosted signed channel) → permanent
-   install on Release; `about:debugging` stays dev-only (temporary addons
-   vanish on restart).
-2. Host: `pip install websockets`, autostart optional (systemd user unit).
-3. Bridge default stays `marionette` until F5 parity passes; daily-driver
-   flips to `native` per-tool as phases land.
+`scripts/install-esr.sh install` — repeatable, user-local (`~/apps`,
+no sudo), fully headless-verified:
+
+1. Firefox ESR 140.16.0 (pinned `ESR_VER`) → `~/apps/firefox-esr` +
+   `~/.local/bin/firefox-esr` (SHA256-verified tarball).
+2. Dedicated profile `profiles/esr-shared` + `user.js`
+   (`xpinstall.signatures.required=false` — ESR-only).
+3. Versioned XPI (`dist/ffmcp-native-esr.xpi`) + `policies.json`
+   (`force_installed`, `file:///` URL) → unsigned install persists
+   across restarts. AMO signing NOT needed on this path.
+4. Verify step boots headless ESR and proves the extension online
+   via the native backend. `status` / `uninstall` included.
+
+Daily: `firefox-esr --profile profiles/esr-shared` (plain GUI, no flags)
++ persistent host + `FF_BACKEND=native npm start`.
+Release + `about:debugging` stays dev-only (temporary addons vanish).
+Host autostart (systemd user unit) still open (see native-plan).
 
 ## Hard limits (F0 verdict, do not work around)
 
