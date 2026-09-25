@@ -2,12 +2,21 @@ import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { Builder, WebDriver } from "selenium-webdriver";
 import { loadConfig, type BridgeConfig } from "../config.js";
 
+export interface FirefoxInstanceInfo {
+  pid: number;
+  profile: string;
+}
+
 export interface ConnectionStatus {
   connected: boolean;
   geckodriverUrl: string;
   marionettePort: number;
   sessionId?: string;
   message: string;
+  /** Native backend only: Firefox processes seen by the host at connect. */
+  firefoxInstances?: FirefoxInstanceInfo[];
+  /** True when >1 Firefox runs and the serving instance is ambiguous. */
+  instanceAmbiguous?: boolean;
 }
 
 let driver: WebDriver | null = null;

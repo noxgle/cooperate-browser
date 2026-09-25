@@ -27,11 +27,24 @@ export class NativeBackend implements Backend {
   // Own snapshot generation (parity with contexts.bumpSnapshot): element
   // UIDs are single-snapshot; navigation/tab ops invalidate them.
   private snapshotGen = 1;
+  // Firefox processes seen by the host at connect time (multi-instance guard).
+  private instances: Array<{ pid: number; profile: string }> = [];
 
   async ensureConnected(): Promise<void> {
     if (this.client) return;
     this.client = new NativeHostClient();
     await this.client.start();
+    // Snapshot the process landscape: with >1 Firefox running, the serving
+    // instance is ambiguous (lesson: silent writes to a hidden window).
+    try {
+      const hello = await this.client.call("host.hello", {});
+      const list = hello.firefox_instances;
+      this.instances = Array.isArray(list)
+        ? (list as Array<{ pid: number; profile: string }>)
+        : [];
+    } catch {
+      this.instances = [];
+    }
   }
 
   async disconnect(): Promise<void> {
@@ -41,11 +54,18 @@ export class NativeBackend implements Backend {
 
   status(): ConnectionStatus {
     const cfg = getConfig();
+    const ambiguous = this.instances.length > 1;
     return {
       connected: this.client !== null,
       geckodriverUrl: "native-extension (no geckodriver)",
       marionettePort: cfg.marionettePort,
-      message: this.client ? "attached to native host" : "not connected",
+      message: this.client
+        ? ambiguous
+          ? `attached to native host, BUT ${this.instances.length} Firefox instances run — verify visually which one serves (xprop _NET_WM_PID)`
+          : "attached to native host"
+        : "not connected",
+      firefoxInstances: this.instances,
+      instanceAmbiguous: ambiguous || undefined,
     };
   }
 

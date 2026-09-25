@@ -142,6 +142,12 @@ cascades of misleading "extension not connected" errors. Fixed by design:
   message green. Extension alarms keepalive stays as second line of defense.
 - DevOps lesson: never `pkill -f` a pattern present in your own shell
   cmdline (it suicides); use the `[b]racket` trick.
+- Multi-instance guard (lesson from a live mix-up: writes landed in a
+  hidden test window while the operator watched another): `host.hello`
+  reports `/proc`-scanned main Firefox instances (pid+profile, children
+  excluded); `browser_status`/`NativeBackend.status()` lists them and sets
+  `instanceAmbiguous` with an `xprop _NET_WM_PID` hint when >1 runs.
+  Verified live: 1 instance clean, 2 instances flagged with both profiles.
 
 ## Architecture on this branch
 

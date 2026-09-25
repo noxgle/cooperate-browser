@@ -99,6 +99,40 @@ class Host:
         sys.stdout.write(json.dumps(obj) + "\n")
         sys.stdout.flush()
 
+    async def handle_bridge_msg(self, msg, reply):
+        mid = msg.get("id")
+        method = msg.get("method", "")
+        params = msg.get("params", {})
+        if method == "host.hello":
+            reply({
+                "id": mid,
+                "ok": True,
+                "result": {
+                    "host": "ffmcp-python/0.3.0",
+                    "firefox_instances": list_firefox_instances(),
+                },
+            })
+            return
+        try:
+            # 20s covers a full extension backoff cycle (max 10s) with margin.
+            await asyncio.wait_for(self.ext_ready.wait(), timeout=20)
+        except asyncio.TimeoutError:
+            reply({"id": mid, "ok": False, "error": "extension not connected; load native/extension via about:debugging and keep it enabled"})
+            return
+        ws = self.ext_ws
+        if ws is None:
+            reply({"id": mid, "ok": False, "error": "extension not connected"})
+            return
+        fut: asyncio.Future = self.loop.create_future()
+        self.pending[mid] = fut
+        try:
+            await ws.send(json.dumps({"id": mid, "method": method, "params": params}))
+            res = await asyncio.wait_for(fut, timeout=15)
+            reply(res if res.get("id") == mid else {"id": mid, "ok": False, "error": "protocol mismatch"})
+        except asyncio.TimeoutError:
+            self.pending.pop(mid, None)
+            reply({"id": mid, "ok": False, "error": f"extension timeout on {method}"})
+
     # ---- bridge side (NDJSON over TCP, standalone/service mode) ----
     async def serve_tcp(self):
         async def on_bridge(reader, writer):
@@ -138,32 +172,42 @@ class Host:
         await asyncio.start_server(on_bridge, "127.0.0.1", TCP_PORT)
         print(f"[ffmcp-host] tcp bridges on 127.0.0.1:{TCP_PORT}", file=sys.stderr)
 
-    async def handle_bridge_msg(self, msg, reply):
-        mid = msg.get("id")
-        method = msg.get("method", "")
-        params = msg.get("params", {})
-        if method == "host.hello":
-            reply({"id": mid, "ok": True, "result": {"host": "ffmcp-python/0.2.0"}})
-            return
-        try:
-            # 20s covers a full extension backoff cycle (max 10s) with margin.
-            await asyncio.wait_for(self.ext_ready.wait(), timeout=20)
-        except asyncio.TimeoutError:
-            reply({"id": mid, "ok": False, "error": "extension not connected; load native/extension via about:debugging and keep it enabled"})
-            return
-        ws = self.ext_ws
-        if ws is None:
-            reply({"id": mid, "ok": False, "error": "extension not connected"})
-            return
-        fut: asyncio.Future = self.loop.create_future()
-        self.pending[mid] = fut
-        try:
-            await ws.send(json.dumps({"id": mid, "method": method, "params": params}))
-            res = await asyncio.wait_for(fut, timeout=15)
-            reply(res if res.get("id") == mid else {"id": mid, "ok": False, "error": "protocol mismatch"})
-        except asyncio.TimeoutError:
-            self.pending.pop(mid, None)
-            reply({"id": mid, "ok": False, "error": f"extension timeout on {method}"})
+def list_firefox_instances():
+    """Best-effort scan of running Firefox processes (pid + profile).
+
+    Lets the operator see WHICH Firefox the extension socket may belong to
+    when several instances run (lesson: silent writes to a hidden window).
+    Never fails hard — returns [] when /proc is unavailable.
+    """
+    out = []
+    try:
+        import glob
+        import re
+        for pid in filter(str.isdigit, (p.split("/")[2] for p in glob.glob("/proc/[0-9]*"))):
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    raw = f.read().decode("utf-8", "replace")
+            except (FileNotFoundError, PermissionError):
+                continue
+            if "firefox" not in raw.split("\x00")[0].split("/")[-1]:
+                continue
+            args = raw.split("\x00")
+            # Skip child roles (contentproc, rdd, gpu, ...): only main
+            # instances own a profile and can host the serving window.
+            if any(a.startswith("-contentproc") or a in ("-rdd", "-gpu", "-utility", "-socket", "-plugin") for a in args):
+                continue
+            profile = None
+            for i, a in enumerate(args):
+                if a in ("-P", "--profile", "-profile") and i + 1 < len(args):
+                    profile = args[i + 1]
+                    break
+            m = re.search(r"-profile\s+(\S+)", raw.replace("\x00", " "))
+            if not profile and m:
+                profile = m.group(1)
+            out.append({"pid": int(pid), "profile": profile or "?"})
+    except Exception:
+        return []
+    return out
 
 
 async def main():
