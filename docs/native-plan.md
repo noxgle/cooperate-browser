@@ -125,6 +125,24 @@ need fast extension retry (0.5s) + 20s host wait or the cycles keep missing.
 Remaining production gap: AMO signing for permanent install (dev uses
 `about:debugging`/web-ext temporary install, vanishing on restart).
 
+## Robustness (2026-09-25): persistent host + clean 1-session rule
+
+Per-call spawned hosts created a rendezvous problem (extension backoff vs
+short-lived hosts) and orphan hosts squatted port 8765 after kills, causing
+cascades of misleading "extension not connected" errors. Fixed by design:
+- `host.py --standalone`: service mode, no stdio owner, plus TCP NDJSON
+  bridge port 127.0.0.1:8767. Bind conflicts exit(3) with a clean message.
+- `NativeHostClient`: tries TCP first (persistent host), falls back to
+  spawned stdio child. Host-level refusals (`id: 0`) fail fast with the
+  server's message instead of a generic "connection closed".
+- Exactly one bridge at a time is enforced with a clear error
+  ("another bridge holds this Firefox (1-session rule)"), never a steal.
+- Verified: idle 180s + call green, parity 6/6 native, MCP bridge smoke
+  (`scripts/smoke-native.mjs`, `backend: native`), second-bridge rejection
+  message green. Extension alarms keepalive stays as second line of defense.
+- DevOps lesson: never `pkill -f` a pattern present in your own shell
+  cmdline (it suicides); use the `[b]racket` trick.
+
 ## Architecture on this branch
 
 ```

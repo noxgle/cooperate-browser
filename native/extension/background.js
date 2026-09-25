@@ -546,6 +546,20 @@ function waitForLoad(tabId, timeoutMs) {
   });
 }
 
+// Watchdog: alarms wake a suspended background page and heal a dead socket.
+// (Firefox may stop an idle background; without this, calls fail until the
+// user opens about:debugging and clicks Inspect.)
+try {
+  browser.alarms.onAlarm.addListener(() => ensureOpen());
+  browser.alarms.create("ffmcp-keepalive", { periodInMinutes: 0.5 });
+  if (browser.runtime && browser.runtime.onStartup) browser.runtime.onStartup.addListener(() => ensureOpen());
+} catch (_) { /* alarms unavailable: reconnect relies on backoff */ }
+
+function ensureOpen() {
+  if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
+  connect();
+}
+
 function connect() {
   ws = new WebSocket(WS_URL);
   ws.onopen = () => {

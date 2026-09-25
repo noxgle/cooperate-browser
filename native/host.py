@@ -28,6 +28,14 @@ except ImportError:
     sys.exit(2)
 
 
+TCP_PORT = int(os.environ.get("FF_NATIVE_TCP_PORT", "8767"))
+
+BRIDGE_ACTIVE_MSG = (
+    "another bridge holds this Firefox (1-session rule); "
+    "stop it first"
+)
+
+
 class Host:
     def __init__(self) -> None:
         self.ext_ws = None
@@ -35,6 +43,7 @@ class Host:
         self.seq = 0
         self.pending: dict[int, asyncio.Future] = {}
         self.loop = asyncio.get_event_loop()
+        self.bridge_writer = None  # single active bridge (stdio or TCP)
 
     # ---- extension side (ws server) ----
     async def on_extension(self, ws):
@@ -62,58 +71,125 @@ class Host:
 
     # ---- bridge side (NDJSON stdio) ----
     async def serve_stdio(self):
-        loop = asyncio.get_event_loop()
-        reader = asyncio.StreamReader()
-        await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
+        try:
+            loop = asyncio.get_event_loop()
+            reader = asyncio.StreamReader()
+            await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
+        except Exception as exc:
+            print(f"[ffmcp-host] no stdio pipe ({exc}); use --standalone for service mode", file=sys.stderr)
+            return
+        if self.bridge_writer is not None:
+            print("[ffmcp-host] refusing stdio bridge: " + BRIDGE_ACTIVE_MSG, file=sys.stderr)
+            return
+        self.bridge_writer = ("stdio", sys.stdout)
         while True:
             line = await reader.readline()
             if not line:
-                break  # bridge went away; exit so a fresh host can start
+                break  # bridge went away; extension reconnects to the next host
             try:
                 msg = json.loads(line.decode("utf-8"))
             except json.JSONDecodeError:
                 continue
-            asyncio.create_task(self.handle_bridge_msg(msg))
-        # stdin closed: terminate; extension reconnects to the next host
+            asyncio.create_task(self.handle_bridge_msg(msg, self._reply_stdio))
+        self.bridge_writer = None
+        # stdin closed: terminate so a fresh spawned host can take over
         os._exit(0)
 
-    async def handle_bridge_msg(self, msg):
+    def _reply_stdio(self, obj):
+        sys.stdout.write(json.dumps(obj) + "\n")
+        sys.stdout.flush()
+
+    # ---- bridge side (NDJSON over TCP, standalone/service mode) ----
+    async def serve_tcp(self):
+        async def on_bridge(reader, writer):
+            peer = writer.get_extra_info("peername")
+            if self.bridge_writer is not None:
+                writer.write((json.dumps({"id": 0, "ok": False, "error": BRIDGE_ACTIVE_MSG}) + "\n").encode())
+                await writer.drain()
+                writer.close()
+                print(f"[ffmcp-host] refused second bridge from {peer}", file=sys.stderr)
+                return
+            self.bridge_writer = ("tcp", writer)
+            print(f"[ffmcp-host] bridge attached from {peer}", file=sys.stderr)
+            try:
+                while True:
+                    line = await reader.readline()
+                    if not line:
+                        break
+                    try:
+                        msg = json.loads(line.decode("utf-8"))
+                    except json.JSONDecodeError:
+                        continue
+
+                    def reply(obj, w=writer):
+                        w.write((json.dumps(obj) + "\n").encode())
+
+                    asyncio.create_task(self.handle_bridge_msg(msg, reply))
+                    await asyncio.sleep(0)  # let reply flush ordering stay sane
+            finally:
+                if self.bridge_writer and self.bridge_writer[1] is writer:
+                    self.bridge_writer = None
+                try:
+                    writer.close()
+                except Exception:
+                    pass
+                print(f"[ffmcp-host] bridge detached ({peer})", file=sys.stderr)
+
+        await asyncio.start_server(on_bridge, "127.0.0.1", TCP_PORT)
+        print(f"[ffmcp-host] tcp bridges on 127.0.0.1:{TCP_PORT}", file=sys.stderr)
+
+    async def handle_bridge_msg(self, msg, reply):
         mid = msg.get("id")
         method = msg.get("method", "")
         params = msg.get("params", {})
         if method == "host.hello":
-            self.reply({"id": mid, "ok": True, "result": {"host": "ffmcp-python/0.1.0"}})
+            reply({"id": mid, "ok": True, "result": {"host": "ffmcp-python/0.2.0"}})
             return
         try:
             # 20s covers a full extension backoff cycle (max 10s) with margin.
             await asyncio.wait_for(self.ext_ready.wait(), timeout=20)
         except asyncio.TimeoutError:
-            self.reply({"id": mid, "ok": False, "error": "extension not connected; load native/extension via about:debugging and keep it enabled"})
+            reply({"id": mid, "ok": False, "error": "extension not connected; load native/extension via about:debugging and keep it enabled"})
             return
         ws = self.ext_ws
         if ws is None:
-            self.reply({"id": mid, "ok": False, "error": "extension not connected"})
+            reply({"id": mid, "ok": False, "error": "extension not connected"})
             return
         fut: asyncio.Future = self.loop.create_future()
         self.pending[mid] = fut
         try:
             await ws.send(json.dumps({"id": mid, "method": method, "params": params}))
             res = await asyncio.wait_for(fut, timeout=15)
-            self.reply(res if res.get("id") == mid else {"id": mid, "ok": False, "error": "protocol mismatch"})
+            reply(res if res.get("id") == mid else {"id": mid, "ok": False, "error": "protocol mismatch"})
         except asyncio.TimeoutError:
             self.pending.pop(mid, None)
-            self.reply({"id": mid, "ok": False, "error": f"extension timeout on {method}"})
-
-    def reply(self, obj):
-        sys.stdout.write(json.dumps(obj) + "\n")
-        sys.stdout.flush()
+            reply({"id": mid, "ok": False, "error": f"extension timeout on {method}"})
 
 
 async def main():
+    standalone = "--standalone" in sys.argv
     host = Host()
-    async with websockets.serve(host.on_extension, "127.0.0.1", WS_PORT):
-        print(f"[ffmcp-host] ws on 127.0.0.1:{WS_PORT}, stdio to bridge", file=sys.stderr)
-        await host.serve_stdio()
+    try:
+        server = await websockets.serve(host.on_extension, "127.0.0.1", WS_PORT)
+    except OSError:
+        # Single-host model: the extension talks to exactly one host.
+        # No traceback — print who holds the port so the operator can decide.
+        print(
+            f"[ffmcp-host] port 127.0.0.1:{WS_PORT} busy — another host is running "
+            f"(check: ss -ltnp | grep {WS_PORT}). Stop it first; two bridges "
+            f"cannot share one Firefox (same 1-session rule as Marionette).",
+            file=sys.stderr,
+        )
+        sys.exit(3)
+    async with server:
+        print(f"[ffmcp-host] ws on 127.0.0.1:{WS_PORT}", file=sys.stderr)
+        if standalone:
+            # Service mode: no stdio owner; bridges attach over TCP.
+            await host.serve_tcp()
+            await asyncio.Event().wait()  # serve_tcp registers; run forever
+        else:
+            print("[ffmcp-host] stdio to bridge", file=sys.stderr)
+            await host.serve_stdio()
 
 
 if __name__ == "__main__":
