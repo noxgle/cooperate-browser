@@ -21,10 +21,6 @@ import type { AccessibilitySnapshot, PageInfo } from "../inspection.js";
 import type { ConnectionStatus } from "../connection.js";
 import { NativeHostClient } from "./native-host.js";
 
-function todo(phase: string, op: string): Error {
-  return new Error(`native backend: ${op} not yet migrated (${phase}); use FF_BACKEND=marionette or wait for ${phase}`);
-}
-
 export class NativeBackend implements Backend {
   readonly name: BackendName = "native";
   private client: NativeHostClient | null = null;
@@ -204,17 +200,28 @@ export class NativeBackend implements Backend {
     return String(res.value ?? "");
   }
 
-  // --- F5: waits + screenshot ---
-  waitForNavigation(): Promise<{ url: string; title: string }> {
-    throw todo("F5", "waitForNavigation");
+  // --- F5: waits + screenshot + downloads ---
+  async waitForNavigation(opts?: { timeoutMs?: number; urlContains?: string }): Promise<{ url: string; title: string }> {
+    const res = await this.need().call("wait.nav", { ...(opts ?? {}) });
+    return res as unknown as { url: string; title: string };
   }
-  waitForElementVisible(): Promise<{ uid: string; snapshotId: number }> {
-    throw todo("F5", "waitForElementVisible");
+  async waitForElementVisible(strategy: LocatorStrategy, selector: string, timeoutMs?: number): Promise<{ uid: string; snapshotId: number }> {
+    await this.need().call("wait.element", { strategy, selector, ...(timeoutMs ? { timeoutMs } : {}) });
+    const found = await this.findElements(strategy, selector, { max: 1, visibleOnly: true });
+    const first = found.elements[0];
+    if (!first) throw new Error(`element not found after wait: ${strategy}=${selector}`);
+    return { uid: first.uid, snapshotId: found.snapshotId };
   }
-  waitForDomChange(): Promise<{ changed: boolean; fingerprint: string }> {
-    throw todo("F5", "waitForDomChange");
+  async waitForDomChange(opts?: { timeoutMs?: number; selector?: string }): Promise<{ changed: boolean; fingerprint: string }> {
+    const res = await this.need().call("wait.dom", { ...(opts ?? {}) });
+    return res as unknown as { changed: boolean; fingerprint: string };
   }
-  takeScreenshot(): Promise<ScreenshotResult> {
-    throw todo("F5", "takeScreenshot");
+  async takeScreenshot(): Promise<ScreenshotResult> {
+    const res = await this.need().call("shot.capture", {});
+    return res as unknown as ScreenshotResult;
+  }
+  async listDownloads(): Promise<Array<Record<string, unknown>>> {
+    const res = await this.need().call("dl.list", {});
+    return (res.downloads ?? []) as Array<Record<string, unknown>>;
   }
 }

@@ -45,7 +45,7 @@ async function allTabs() {
 async function dispatch(method, p) {
   switch (method) {
     case "host.hello":
-      return { extension: "ffmcp-native/0.4.0", methods: ["tabs.list", "tabs.activate", "tabs.open", "tabs.close", "nav.go", "nav.reload", "nav.back", "nav.forward", "page.info", "page.text", "page.snapshot", "dom.find", "dom.act", "dom.get", "page.scroll"] };
+      return { extension: "ffmcp-native/0.5.0", methods: ["tabs.list", "tabs.activate", "tabs.open", "tabs.close", "nav.go", "nav.reload", "nav.back", "nav.forward", "page.info", "page.text", "page.snapshot", "dom.find", "dom.act", "dom.get", "page.scroll", "wait.nav", "wait.element", "wait.dom", "shot.capture", "dl.list"] };
     case "tabs.list": {
       return { tabs: await allTabs() };
     }
@@ -352,6 +352,136 @@ async function dispatch(method, p) {
         },
       });
       return { ok: true };
+    }
+    case "wait.nav": {
+      // Event-driven (webNavigation) with immediate-state fast path.
+      const timeout = Math.min(Math.max(p.timeoutMs || 10000, 500), 60000);
+      const check = async () => {
+        const tabs = await allTabs();
+        const t = p.tabId !== undefined ? tabs.find((x) => x.id === String(p.tabId)) : tabs.find((x) => x.active) || tabs[0];
+        if (!t) return null;
+        if (p.urlContains && !(t.url || "").includes(p.urlContains)) return null;
+        try {
+          const r = await browser.scripting.executeScript({ target: { tabId: Number(t.id) }, func: () => document.readyState });
+          if (r && r[0] && String(r[0].result) === "complete") return { url: t.url, title: t.title };
+        } catch (_) {
+          // Restricted page: treat tab metadata as the signal.
+          if (!p.urlContains || (t.url || "").includes(p.urlContains)) return { url: t.url, title: t.title };
+        }
+        return null;
+      };
+      const now = await check();
+      if (now) return now;
+      const done = await new Promise((resolve) => {
+        const timer = setTimeout(() => {
+          browser.webNavigation.onCompleted.removeListener(listener);
+          browser.webNavigation.onHistoryStateUpdated.removeListener(listener);
+          resolve(null);
+        }, timeout);
+        const listener = () => {
+          check().then((hit) => {
+            if (hit) {
+              clearTimeout(timer);
+              browser.webNavigation.onCompleted.removeListener(listener);
+              browser.webNavigation.onHistoryStateUpdated.removeListener(listener);
+              resolve(hit);
+            }
+          });
+        };
+        browser.webNavigation.onCompleted.addListener(listener);
+        browser.webNavigation.onHistoryStateUpdated.addListener(listener);
+      });
+      if (!done) throw new Error(`wait_for_navigation timeout after ${timeout}ms`);
+      return done;
+    }
+    case "wait.element": {
+      // Bounded polling via scripting (no DOM event crosses the extension boundary).
+      const timeout = Math.min(Math.max(p.timeoutMs || 10000, 500), 60000);
+      const deadline = Date.now() + timeout;
+      const tab = await needTab(p);
+      for (;;) {
+        const r = await browser.scripting.executeScript({
+          target: { tabId: Number(tab.id) },
+          args: [{ strategy: p.strategy, selector: p.selector }],
+          func: (opts) => {
+            let els = [];
+            try {
+              if (opts.strategy === "xpath") {
+                const it = document.evaluate(opts.selector, document, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+                for (let i = 0; i < it.snapshotLength; i++) els.push(it.snapshotItem(i));
+              } else if (opts.strategy === "id") {
+                const el = document.getElementById(opts.selector);
+                if (el) els = [el];
+              } else if (opts.strategy === "name") els = Array.from(document.getElementsByName(opts.selector));
+              else if (opts.strategy === "tag") els = Array.from(document.getElementsByTagName(opts.selector));
+              else els = Array.from(document.querySelectorAll(opts.selector));
+            } catch (e) { return { error: String(e.message || e) }; }
+            const vis = els.filter((el) => {
+              try {
+                const rc = el.getBoundingClientRect();
+                return rc && (rc.width > 0 || rc.height > 0);
+              } catch (_) { return false; }
+            });
+            return { total: els.length, visible: vis.length };
+          },
+        }).catch((e) => [{ result: { error: String(e.message || e) } }]);
+        const payload = (r && r[0] && r[0].result) || {};
+        if (payload.error) throw new Error(`wait_for_element failed: ${payload.error}`);
+        if (payload.visible > 0) {
+          // Register a fresh uid via dom.find for the caller to act on.
+          return { found: true };
+        }
+        if (Date.now() >= deadline) throw new Error(`wait_for_element timeout after ${timeout}ms for ${p.strategy}=${p.selector}`);
+        await new Promise((res) => setTimeout(res, 300));
+      }
+    }
+    case "wait.dom": {
+      const timeout = Math.min(Math.max(p.timeoutMs || 10000, 500), 60000);
+      const sel = p.selector || "body";
+      const fp = async () => {
+        try {
+          const r = await browser.scripting.executeScript({
+            target: { tabId: Number((await needTab(p)).id) },
+            args: [sel],
+            func: (s) => {
+              const el = document.querySelector(s);
+              if (!el) return "missing";
+              return String(el.innerHTML.length) + ":" + String(el.innerHTML.slice(0, 512));
+            },
+          });
+          return (r && r[0]) ? String(r[0].result) : "unavailable";
+        } catch (_) {
+          return "unavailable";
+        }
+      };
+      const before = await fp();
+      await new Promise((res) => setTimeout(res, 300));
+      const deadline = Date.now() + timeout - 300;
+      for (;;) {
+        const nowFp = await fp();
+        if (nowFp !== before && nowFp !== "unavailable") {
+          return { changed: true, fingerprint: String(nowFp).slice(0, 128) };
+        }
+        if (Date.now() >= deadline) throw new Error(`wait_for_dom_change timeout after ${timeout}ms (no mutation for '${sel}')`);
+        await new Promise((res) => setTimeout(res, 300));
+      }
+    }
+    case "shot.capture": {
+      // Visible tab only (tabs API limit, documented).
+      const dataUrl = await browser.tabs.captureVisibleTab(undefined, { format: "png" });
+      const base64 = String(dataUrl).split(",")[1] || "";
+      const tabs = await allTabs();
+      const active = tabs.find((t) => t.active) || tabs[0];
+      return { tabId: active ? active.id : "", mimeType: "image/png", base64, bytes: Math.round((base64.length * 3) / 4) };
+    }
+    case "dl.list": {
+      const items = await browser.downloads.search({ limit: 20, orderBy: ["-startTime"] });
+      return {
+        downloads: (items || []).map((d) => ({
+          id: d.id, url: d.url, filename: d.filename, state: d.state,
+          bytesReceived: d.bytesReceived, totalBytes: d.totalBytes,
+        })),
+      };
     }
     case "tabs.close": {
       const tabs = await allTabs();

@@ -100,6 +100,17 @@ F0 limits stand: `isTrusted=false`, no `about:` pages, Tab stepping is
 emulated. Port-8901 scare during testing turned out to be stale-profile
 cruft, not a Firefox restriction (verified clean: 8901 works).
 
+## F5 status (2026-09-24): DONE, parity 12/12 live — MIGRATION COMPLETE (F1–F5)
+
+`wait.nav` (event-driven `webNavigation` + immediate-state fast path),
+`wait.element`/`wait.dom` (bounded extension-side polling),
+`shot.capture` (`tabs.captureVisibleTab`, visible tab only),
+`dl.list` (`downloads.search`, native-only — no WebDriver equivalent in PoC).
+Parity suite covers F1–F5: **12/12 live on marionette+native**.
+Remaining native-only surface (`listDownloads`) is intentionally outside the
+shared `Backend` interface until a Marionette equivalent exists or the
+interface is extended by decision.
+
 ## Architecture on this branch
 
 ```

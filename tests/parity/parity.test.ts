@@ -97,6 +97,24 @@ describe.each(backends.map((b): [BackendName] => [b]))("parity [%s]", (name) => 
     }
   });
 
+  it("waits + screenshot", async () => {
+    if (!LIVE) return;
+    await backend.ensureConnected();
+    try {
+      const opened = await backend.openTab("https://example.com/");
+      const nav = await backend.waitForNavigation({ timeoutMs: 10000 });
+      expect(nav.url).toContain("example.com");
+      const el = await backend.waitForElementVisible("css", "h1", 8000);
+      expect(el.uid).toMatch(/^e\d+-\d+$/);
+      const shot = await backend.takeScreenshot();
+      expect(shot.mimeType).toBe("image/png");
+      expect(shot.base64.length).toBeGreaterThan(1000);
+      await backend.closeTab({ tabId: opened.id });
+    } finally {
+      await backend.disconnect();
+    }
+  });
+
   it("open → activate → close roundtrip", async () => {
     if (!LIVE) return;
     await backend.ensureConnected();
