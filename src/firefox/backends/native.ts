@@ -200,6 +200,11 @@ export class NativeBackend implements Backend {
     return String(res.value ?? "");
   }
 
+  /** Acceptance probe: what does the page see (webdriver flag, UA)? */
+  async probePage(): Promise<Record<string, unknown>> {
+    return this.need().call("page.probe", {});
+  }
+
   // --- F5: waits + screenshot + downloads ---
   async waitForNavigation(opts?: { timeoutMs?: number; urlContains?: string }): Promise<{ url: string; title: string }> {
     const res = await this.need().call("wait.nav", { ...(opts ?? {}) });

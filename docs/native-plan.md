@@ -111,6 +111,20 @@ Remaining native-only surface (`listDownloads`) is intentionally outside the
 shared `Backend` interface until a Marionette equivalent exists or the
 interface is extended by decision.
 
+## Primary acceptance test (2026-09-25): PASS 10/10
+
+Plain Firefox via `web-ext run` (no `--marionette`, no geckodriver, test
+profile), temporary extension install, human opened tabs + logged in manually
+(fixture), agent connected natively and executed list/read/find/fill,
+human took over, agent re-read the changed state (`Zalogowany jako` marker
+intact). **Page-asserted `navigator.webdriver === false`** with normal UA.
+Full trace in `docs/validation-data/native-acceptance.json`.
+Debug lessons: `"windows"` is not a Firefox permission (manifest warning);
+background can sit `Stopped` until Inspect starts it; bridge-spawned hosts
+need fast extension retry (0.5s) + 20s host wait or the cycles keep missing.
+Remaining production gap: AMO signing for permanent install (dev uses
+`about:debugging`/web-ext temporary install, vanishing on restart).
+
 ## Architecture on this branch
 
 ```

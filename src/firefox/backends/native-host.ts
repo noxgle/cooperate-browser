@@ -77,7 +77,7 @@ export class NativeHostClient {
       });
       setTimeout(() => {
         if (this.pending.delete(id)) reject(new Error(`native ${method} timeout`));
-      }, 15_000).unref?.();
+      }, 25_000).unref?.();
     });
   }
 

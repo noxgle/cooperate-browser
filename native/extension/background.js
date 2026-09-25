@@ -5,7 +5,11 @@
  */
 const WS_URL = "ws://127.0.0.1:8765";
 let ws = null;
-let retryMs = 1000;
+// Fast initial retry: bridge-spawned hosts live only ~15-20s per call,
+// so a 10s backoff cycle could keep missing them. Cap stays 10s.
+const RETRY_BASE_MS = 500;
+const RETRY_MAX_MS = 10000;
+let retryMs = RETRY_BASE_MS;
 // Global UID sequence: uids must be unique per snapshot ACROSS finds
 // (per-find indexing collides: #q and #go would both be e2-0 and
 // querySelector would resolve the wrong node).
@@ -45,7 +49,7 @@ async function allTabs() {
 async function dispatch(method, p) {
   switch (method) {
     case "host.hello":
-      return { extension: "ffmcp-native/0.5.0", methods: ["tabs.list", "tabs.activate", "tabs.open", "tabs.close", "nav.go", "nav.reload", "nav.back", "nav.forward", "page.info", "page.text", "page.snapshot", "dom.find", "dom.act", "dom.get", "page.scroll", "wait.nav", "wait.element", "wait.dom", "shot.capture", "dl.list"] };
+      return { extension: "ffmcp-native/0.6.0", methods: ["tabs.list", "tabs.activate", "tabs.open", "tabs.close", "nav.go", "nav.reload", "nav.back", "nav.forward", "page.info", "page.text", "page.snapshot", "dom.find", "dom.act", "dom.get", "page.scroll", "page.probe", "wait.nav", "wait.element", "wait.dom", "shot.capture", "dl.list"] };
     case "tabs.list": {
       return { tabs: await allTabs() };
     }
@@ -483,6 +487,19 @@ async function dispatch(method, p) {
         })),
       };
     }
+    case "page.probe": {
+      // Acceptance assertion: prove the page does NOT see automation mode.
+      const tab = await needTab(p);
+      try {
+        const r = await browser.scripting.executeScript({
+          target: { tabId: Number(tab.id) },
+          func: () => ({ webdriver: navigator.webdriver, userAgent: navigator.userAgent }),
+        });
+        return { url: tab.url, ...(r && r[0] ? r[0].result : { webdriver: "unknown" }) };
+      } catch (_) {
+        return { url: tab.url, webdriver: "unknown (restricted page)" };
+      }
+    }
     case "tabs.close": {
       const tabs = await allTabs();
       let target = null;
@@ -533,7 +550,7 @@ function connect() {
   ws = new WebSocket(WS_URL);
   ws.onopen = () => {
     log("connected to host", WS_URL);
-    retryMs = 1000;
+    retryMs = RETRY_BASE_MS;
   };
   ws.onmessage = (ev) => {
     let msg;
@@ -547,7 +564,7 @@ function connect() {
   ws.onclose = () => {
     log(`host socket closed, retry in ${retryMs}ms`);
     setTimeout(connect, retryMs);
-    retryMs = Math.min(retryMs * 2, 10000);
+    retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
   };
   ws.onerror = () => {
     try { ws.close(); } catch (_) { /* reconnect via onclose */ }

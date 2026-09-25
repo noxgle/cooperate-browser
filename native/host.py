@@ -85,7 +85,8 @@ class Host:
             self.reply({"id": mid, "ok": True, "result": {"host": "ffmcp-python/0.1.0"}})
             return
         try:
-            await asyncio.wait_for(self.ext_ready.wait(), timeout=10)
+            # 20s covers a full extension backoff cycle (max 10s) with margin.
+            await asyncio.wait_for(self.ext_ready.wait(), timeout=20)
         except asyncio.TimeoutError:
             self.reply({"id": mid, "ok": False, "error": "extension not connected; load native/extension via about:debugging and keep it enabled"})
             return
