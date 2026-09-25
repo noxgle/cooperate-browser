@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
-# stack.sh — start/stop/status całego stacku PoC:
-#   Firefox (--marionette) + geckodriver --connect-existing + MCP bridge.
+# stack.sh — start/stop/status całego stacku:
+#   --backend native (default): zwykły Firefox + host --standalone + mostek MCP.
+#   --backend marionette: Firefox --marionette + geckodriver + mostek (oracle).
 #
 # Użycie:
-#   scripts/stack.sh start [--profile poc-shared] [--marionette-port 2828]
-#     [--geckodriver-port 4444] [--session-id handoff-1] [--headless]
-#     [--geckodriver-bin PATH] [--register-mcp] [--allow-main-profile]
-#   scripts/stack.sh stop [--session-id handoff-1]
-#   scripts/stack.sh status [--marionette-port 2828] [--geckodriver-port 4444]
+#   scripts/stack.sh [--backend native|marionette] start [--profile poc-shared]
+#     [--session-id handoff-1] [--headless] [--register-mcp] [--allow-main-profile]
+#     [--marionette-port 2828] [--geckodriver-port 4444] [--geckodriver-bin PATH]
+#   scripts/stack.sh [--backend native|marionette] stop [--session-id handoff-1]
+#   scripts/stack.sh [--backend native|marionette] status [...]
 #
 # Zasady bezpieczeństwa PoC:
 # - nigdy nie zabija procesów, których sam nie wystartował (PID-y w logs/),
@@ -16,8 +17,10 @@
 set -euo pipefail
 
 GECKO_PINNED_VER="0.36.0"
-CMD="${1:-help}"; shift || true
+NATIVE_WS_PORT="8765"
+NATIVE_TCP_PORT="8767"
 
+BACKEND="native"
 PROFILE="poc-shared"
 MARIONETTE_PORT="2828"
 GECKO_PORT="4444"
@@ -27,12 +30,31 @@ GECKO_BIN_OVERRIDE=""
 REGISTER_MCP=""
 ALLOW_MAIN_PROFILE=""
 
+# Global flags may precede the command: collect them first (after defaults).
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --backend) BACKEND="$2"; shift 2 ;;
+    --session-id) SESSION_ID="$2"; shift 2 ;;
+    --profile) PROFILE="$2"; shift 2 ;;
+    --headless) HEADLESS="1"; shift ;;
+    --marionette-port) MARIONETTE_PORT="$2"; shift 2 ;;
+    --geckodriver-port) GECKO_PORT="$2"; shift 2 ;;
+    --geckodriver-bin) GECKO_BIN_OVERRIDE="$2"; shift 2 ;;
+    --register-mcp) REGISTER_MCP="1"; shift ;;
+    --allow-main-profile) ALLOW_MAIN_PROFILE="1"; shift ;;
+    *) break ;;
+  esac
+done
+CMD="${1:-help}"
+[[ $# -gt 0 ]] && shift || true
+
 usage() {
   sed -n '2,17p' "$0" | sed 's/^# \?//'
 }
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
+    --backend) BACKEND="$2"; shift 2 ;;
     --profile) PROFILE="$2"; shift 2 ;;
     --marionette-port) MARIONETTE_PORT="$2"; shift 2 ;;
     --geckodriver-port) GECKO_PORT="$2"; shift 2 ;;
@@ -49,6 +71,13 @@ done
 STACK_DIR="logs/stack-${SESSION_ID}"
 FF_PID_FILE="${STACK_DIR}/firefox.pid"
 GECKO_PID_FILE="${STACK_DIR}/geckodriver.pid"
+HOST_PID_FILE="${STACK_DIR}/native-host.pid"
+BACKEND_FILE="${STACK_DIR}/backend"
+
+stack_backend() {
+  # Recorded backend wins (running stack); otherwise the CLI flag.
+  if [[ -f "$BACKEND_FILE" ]]; then cat "$BACKEND_FILE"; else echo "$BACKEND"; fi
+}
 
 port_listening() {
   # Zwraca 0 gdy coś słucha na 127.0.0.1:$1 (bez twardych zależności).
@@ -121,22 +150,35 @@ guard_profile() {
   esac
 }
 
+pid_alive_msg() {
+  local pidfile="$1" label="$2"
+  if [[ ! -f "$pidfile" ]]; then echo "--   brak $pidfile"; return 0; fi
+  local pid; pid="$(cat "$pidfile")"
+  if kill -0 "$pid" 2>/dev/null; then echo "OK   ${label}.pid=${pid} (żyje)"; else echo "STALE ${label}.pid=${pid} (nie żyje)"; fi
+}
+
 do_status() {
-  local rc=0
-  echo "== stack status =="
-  if port_listening "$MARIONETTE_PORT"; then echo "OK   Firefox/Marionette : $MARIONETTE_PORT"; else echo "DOWN Firefox/Marionette : $MARIONETTE_PORT"; rc=1; fi
-  if port_listening "$GECKO_PORT"; then echo "OK   geckodriver        : $GECKO_PORT"; else echo "DOWN geckodriver        : $GECKO_PORT"; rc=1; fi
-  if [[ -f "$FF_PID_FILE" ]]; then
-    local pid; pid="$(cat "$FF_PID_FILE")"
-    if kill -0 "$pid" 2>/dev/null; then echo "OK   firefox.pid=${pid} (żyje)"; else echo "STALE firefox.pid=${pid} (nie żyje)"; fi
+  local rc=0 mode
+  mode="$(stack_backend)"
+  echo "== stack status (backend=${mode}) =="
+  if [[ "$mode" == "native" ]]; then
+    if [[ -f "$FF_PID_FILE" ]] && kill -0 "$(cat "$FF_PID_FILE")" 2>/dev/null; then
+      echo "OK   Firefox (zwykły, bez flag)"
+    else
+      echo "DOWN Firefox (zwykły)"; rc=1
+    fi
+    if port_listening "$NATIVE_WS_PORT" && port_listening "$NATIVE_TCP_PORT"; then
+      echo "OK   host --standalone  : $NATIVE_WS_PORT/$NATIVE_TCP_PORT"
+    else
+      echo "DOWN host (ws $NATIVE_WS_PORT / tcp $NATIVE_TCP_PORT)"; rc=1
+    fi
+    pid_alive_msg "$HOST_PID_FILE" "native-host"
+    pid_alive_msg "$FF_PID_FILE" "firefox"
   else
-    echo "--   brak ${FF_PID_FILE} (stack nie startowany tym skryptem lub inny SESSION_ID)"
-  fi
-  if [[ -f "$GECKO_PID_FILE" ]]; then
-    local pid; pid="$(cat "$GECKO_PID_FILE")"
-    if kill -0 "$pid" 2>/dev/null; then echo "OK   geckodriver.pid=${pid} (żyje)"; else echo "STALE geckodriver.pid=${pid} (nie żyje)"; fi
-  else
-    echo "--   brak ${GECKO_PID_FILE}"
+    if port_listening "$MARIONETTE_PORT"; then echo "OK   Firefox/Marionette : $MARIONETTE_PORT"; else echo "DOWN Firefox/Marionette : $MARIONETTE_PORT"; rc=1; fi
+    if port_listening "$GECKO_PORT"; then echo "OK   geckodriver        : $GECKO_PORT"; else echo "DOWN geckodriver        : $GECKO_PORT"; rc=1; fi
+    pid_alive_msg "$FF_PID_FILE" "firefox"
+    pid_alive_msg "$GECKO_PID_FILE" "geckodriver"
   fi
   if [[ -d "$STACK_DIR" ]]; then echo "--   logi:"; tail -n 3 "${STACK_DIR}"/*.log 2>/dev/null || true; fi
   return "$rc"
@@ -158,9 +200,16 @@ stop_pid_file() {
 }
 
 do_stop() {
-  echo "== stack stop (SESSION_ID=${SESSION_ID}) =="
-  stop_pid_file "$GECKO_PID_FILE" "geckodriver"
-  stop_pid_file "$FF_PID_FILE" "firefox"
+  local mode
+  mode="$(stack_backend)"
+  echo "== stack stop (SESSION_ID=${SESSION_ID}, backend=${mode}) =="
+  if [[ "$mode" == "native" ]]; then
+    stop_pid_file "$HOST_PID_FILE" "native-host"
+    stop_pid_file "$FF_PID_FILE" "firefox"
+  else
+    stop_pid_file "$GECKO_PID_FILE" "geckodriver"
+    stop_pid_file "$FF_PID_FILE" "firefox"
+  fi
   echo "Gotowe. Mostek MCP (foreground) zatrzymaj przez Ctrl+C we własnym terminalu."
 }
 
@@ -179,7 +228,111 @@ register_mcp() {
   fi
 }
 
+resolve_profile_dir() {
+  # Katalog profilu zamiast -P <nazwa>: Firefox tworzy katalog automatycznie
+  # i nigdy nie blokuje się w Profile Managerze (co robi -P przy brakującym profilu).
+  local repo_root
+  repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+  case "$PROFILE" in
+    /*) echo "$PROFILE" ;;
+    *) echo "${repo_root}/profiles/${PROFILE}" ;;
+  esac
+}
+
+find_firefox_bin() {
+  # ESR first (policies-capable daily path), then plain firefox.
+  if command -v firefox-esr >/dev/null 2>&1; then command -v firefox-esr; return 0; fi
+  if [[ -x "$HOME/.local/bin/firefox-esr" ]]; then echo "$HOME/.local/bin/firefox-esr"; return 0; fi
+  if command -v firefox >/dev/null 2>&1; then command -v firefox; return 0; fi
+  return 1
+}
+
+wait_for_proc() {
+  local pid="$1" timeout_s="$2" label="$3" waited=0
+  while kill -0 "$pid" 2>/dev/null; do
+    if [[ "$waited" -ge "$timeout_s" ]]; then
+      echo "OK: ${label} (PID ${pid}) żyje po ${timeout_s}s."
+      return 0
+    fi
+    sleep 1; waited=$((waited + 1))
+  done
+  echo "BŁĄD: ${label} (PID ${pid}) zmarł w ${waited}s. Log: tail ${STACK_DIR}/firefox.log" >&2
+  return 1
+}
+
+do_start_native() {
+  guard_profile || exit 1
+  local repo_root profile_dir ff_bin
+  repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+  profile_dir="$(resolve_profile_dir)"
+  ff_bin="$(find_firefox_bin)" || { echo "BŁĄD: brak Firefoksa (firefox-esr ani firefox). Najpierw scripts/install-esr.sh install." >&2; exit 1; }
+  mkdir -p "$STACK_DIR" "$profile_dir"
+  echo "$BACKEND" >"$BACKEND_FILE"
+
+  # Unsigned force-install needs signatures off (ESR-only pref).
+  # Appended once; never touches other prefs. Test profiles expected
+  # (main profiles are blocked by guard_profile without explicit consent).
+  if ! grep -q "xpinstall.signatures.required" "$profile_dir/user.js" 2>/dev/null; then
+    echo 'user_pref("xpinstall.signatures.required", false);' >>"$profile_dir/user.js"
+    echo "--   user.js: signatures off for unsigned force-install (ESR)."
+  fi
+
+  # Extension presence gate: policies-installed (ESR prod) or loud warning.
+  local ff_real esr_home_policies=""
+  ff_real="$(readlink -f "$ff_bin" 2>/dev/null || echo "$ff_bin")"
+  if [[ "$ff_real" == */firefox-esr/firefox ]]; then
+    esr_home_policies="$(dirname "$ff_real")/distribution/policies.json"
+  fi
+  if [[ -n "$esr_home_policies" && -f "$esr_home_policies" ]]; then
+    echo "--   policies.json obecne (instalacja trwała, ESR)."
+  else
+    echo "OSTRZEŻENIE: brak policies.json — rozszerzenie musi być załadowane ręcznie" >&2
+    echo "  (about:debugging → Load Temporary Add-on, dev-only) albo scripts/install-esr.sh install." >&2
+  fi
+
+  echo "Startuję Firefoksa (ZWYKŁY, bez flag): $ff_bin --profile $profile_dir ${HEADLESS:+(headless)}"
+  local ff_args=(--no-remote --profile "$profile_dir")
+  [[ -n "$HEADLESS" ]] && ff_args+=(--headless)
+  MOZ_NO_REMOTE=1 MOZ_HEADLESS=${HEADLESS:+1} nohup "$ff_bin" "${ff_args[@]}" about:blank >"${STACK_DIR}/firefox.log" 2>&1 &
+  echo "$!" >"$FF_PID_FILE"
+  wait_for_proc "$(cat "$FF_PID_FILE")" 15 "Firefox" || exit 1
+
+  if port_listening "$NATIVE_WS_PORT" || port_listening "$NATIVE_TCP_PORT"; then
+    echo "BŁĄD: porty $NATIVE_WS_PORT/$NATIVE_TCP_PORT zajęte — inny host działa? Sprawdź status." >&2
+    exit 1
+  fi
+  echo "Startuję hosta: python3 native/host.py --standalone"
+  FF_NATIVE_WS_PORT="$NATIVE_WS_PORT" FF_NATIVE_TCP_PORT="$NATIVE_TCP_PORT" \
+    nohup python3 "$repo_root/native/host.py" --standalone >"${STACK_DIR}/native-host.log" 2>&1 &
+  echo "$!" >"$HOST_PID_FILE"
+  wait_for_port "$NATIVE_WS_PORT" 10 "host-ws" || { echo "Log: tail ${STACK_DIR}/native-host.log" >&2; exit 1; }
+  wait_for_port "$NATIVE_TCP_PORT" 10 "host-tcp" || { echo "Log: tail ${STACK_DIR}/native-host.log" >&2; exit 1; }
+
+  start_bridge_native
+}
+
+start_bridge_native() {
+  local repo_root
+  repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+  echo "Buduję mostek (npm run build)…"
+  (cd "$repo_root" && npm run build) || exit 1
+  [[ -n "$REGISTER_MCP" ]] && register_mcp
+  echo ""
+  echo "== stack gotowy (native) — startuję mostek MCP (Ctrl+C zatrzymuje mostek; 'scripts/stack.sh stop --session-id ${SESSION_ID}' gasi resztę) =="
+  cleanup_native() {
+    echo ""; echo "Mostek zatrzymany. Gaszenie procesów stacku…"
+    stop_pid_file "$HOST_PID_FILE" "native-host" || true
+    stop_pid_file "$FF_PID_FILE" "firefox" || true
+  }
+  trap cleanup_native SIGINT SIGTERM
+  FF_BACKEND=native \
+  SESSION_ID="$SESSION_ID" \
+  SESSION_LOG_PATH="logs/stack-${SESSION_ID}.jsonl" \
+    npm start --prefix "$repo_root"
+}
+
 do_start() {
+  if [[ "$BACKEND" == "native" ]]; then do_start_native; return; fi
   guard_profile || exit 1
   local gecko_bin
   gecko_bin="$(ensure_geckodriver)" || exit 1
