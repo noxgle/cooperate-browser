@@ -1,16 +1,12 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import {
-  getAccessibilitySnapshot,
-  getPageInfo,
-  getVisibleText,
-} from "../../firefox/inspection.js";
+import type { Backend } from "../../firefox/backends/backend.js";
 import { jsonResult, errorResult } from "./_helpers.js";
 
-export function registerPageTools(server: McpServer): void {
+export function registerPageTools(server: McpServer, backend: Backend): void {
   server.tool("get_page_info", "URL + title + readyState + tab id for the current tab.", {}, async () => {
     try {
-      return jsonResult(await getPageInfo());
+      return jsonResult(await backend.getPageInfo());
     } catch (err) {
       return errorResult(err instanceof Error ? err.message : String(err));
     }
@@ -22,7 +18,7 @@ export function registerPageTools(server: McpServer): void {
     { maxChars: z.number().int().min(100).max(50000).optional() },
     async (args) => {
       try {
-        return jsonResult(await getVisibleText(args.maxChars));
+        return jsonResult(await backend.getVisibleText(args.maxChars));
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }
@@ -35,7 +31,7 @@ export function registerPageTools(server: McpServer): void {
     {},
     async () => {
       try {
-        return jsonResult(await getAccessibilitySnapshot());
+        return jsonResult(await backend.getAccessibilitySnapshot());
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }

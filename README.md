@@ -2,11 +2,25 @@
 
 Cienki mostek MCP, który pozwala agentowi AI pracować na **tej samej uruchomionej instancji Firefoksa i tym samym profilu**, którego używa człowiek. Bez forka, bez własnego protokołu, bez tymczasowej sesji.
 
-- Transport: WebDriver Classic przez `geckodriver --connect-existing` (selenium-webdriver JS), capability `webSocketUrl:true` zostawia drzwi do BiDi.
+- Backend domyślny: **native** — rozszerzenie MV3 + Python host, zwykły Firefox bez flag, `navigator.webdriver === false` (szczegóły: `native/README.md`, gate: `docs/native-plan.md`).
+- Backend oracle/debug: **marionette** — WebDriver Classic przez `geckodriver --connect-existing` (tylko `FF_BACKEND=marionette`, testy parzystości, zero fallbacku w daily).
+- Wybór twardy przez `FF_BACKEND` (brak hybrydy, brak cichego fallbacku); narzędzia raportują `backend` w `browser_status`/`get_browser_state`.
 - 24 narzędzia: pełny zestaw z `prompt.md` + `get_browser_state` + `wait_for_navigation/element/dom_change`.
-- Status: live-zweryfikowany na Firefox 156.0 + geckodriver 0.36.0 (headless, profil testowy). Manuale dla prawdziwego profilu w `tests/*.manual.md`.
+- Status: live-zweryfikowany na Firefox 156 + geckodriver 0.36.0 (headless, profil testowy) oraz natywnie na zwykłym Firefoksie GUI (acceptance 10/10, `docs/validation-data/native-acceptance.json`).
 
-## Szybki start (skrypt)
+## Szybki start (native, daily-driver)
+
+```bash
+npm install
+# 1. zwykły Firefox, dowolny profil testowy — BEZ flag:
+firefox -P <testowy> &
+# 2. rozszerzenie dev: about:debugging → Load Temporary Add-on → native/extension/manifest.json
+#    (docelowo: podpis AMO; host: python3 + websockets)
+# 3. mostek (default FF_BACKEND=native):
+npm run build && npm start
+```
+
+## Szybki start (skrypt, backend marionette)
 
 ```bash
 npm install

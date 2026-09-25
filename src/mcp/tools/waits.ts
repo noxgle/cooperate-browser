@@ -1,11 +1,11 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { waitForDomChange, waitForElementVisible, waitForNavigation } from "../../firefox/waits.js";
+import type { Backend } from "../../firefox/backends/backend.js";
 import { jsonResult, errorResult } from "./_helpers.js";
 
 const strategy = z.enum(["css", "xpath", "id", "name", "tag", "linkText", "partialLinkText"]);
 
-export function registerWaitTools(server: McpServer): void {
+export function registerWaitTools(server: McpServer, backend: Backend): void {
   server.tool(
     "wait_for_navigation",
     "Wait until document readyState is complete (optionally URL contains). Event/poll based, no random sleeps.",
@@ -15,7 +15,7 @@ export function registerWaitTools(server: McpServer): void {
     },
     async (args) => {
       try {
-        return jsonResult(await waitForNavigation({ timeoutMs: args.timeoutMs, urlContains: args.urlContains }));
+        return jsonResult(await backend.waitForNavigation({ timeoutMs: args.timeoutMs, urlContains: args.urlContains }));
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }
@@ -32,7 +32,7 @@ export function registerWaitTools(server: McpServer): void {
     },
     async (args) => {
       try {
-        return jsonResult(await waitForElementVisible(args.strategy, args.selector, args.timeoutMs));
+        return jsonResult(await backend.waitForElementVisible(args.strategy, args.selector, args.timeoutMs));
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }
@@ -48,7 +48,7 @@ export function registerWaitTools(server: McpServer): void {
     },
     async (args) => {
       try {
-        return jsonResult(await waitForDomChange({ selector: args.selector, timeoutMs: args.timeoutMs }));
+        return jsonResult(await backend.waitForDomChange({ selector: args.selector, timeoutMs: args.timeoutMs }));
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }

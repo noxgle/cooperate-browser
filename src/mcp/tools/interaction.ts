@@ -1,12 +1,12 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { click, fill, pressKey, scroll, typeText } from "../../firefox/actions.js";
+import type { Backend } from "../../firefox/backends/backend.js";
 import { jsonResult, errorResult } from "./_helpers.js";
 
-export function registerInteractionTools(server: McpServer): void {
+export function registerInteractionTools(server: McpServer, backend: Backend): void {
   server.tool("click", "Click a fresh element UID from find_elements.", { uid: z.string() }, async (args) => {
     try {
-      await click(args.uid);
+      await backend.click(args.uid);
       return jsonResult({ ok: true, uid: args.uid });
     } catch (err) {
       return errorResult(err instanceof Error ? err.message : String(err));
@@ -25,7 +25,7 @@ export function registerInteractionTools(server: McpServer): void {
     },
     async (args) => {
       try {
-        await typeText(args.uid, args.text, { submit: args.submit, clearFirst: args.clearFirst, charDelayMs: args.charDelayMs });
+        await backend.typeText(args.uid, args.text, { submit: args.submit, clearFirst: args.clearFirst, charDelayMs: args.charDelayMs });
         return jsonResult({ ok: true, uid: args.uid, chars: args.text.length });
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
@@ -39,7 +39,7 @@ export function registerInteractionTools(server: McpServer): void {
     { uid: z.string(), value: z.string() },
     async (args) => {
       try {
-        await fill(args.uid, args.value);
+        await backend.fill(args.uid, args.value);
         return jsonResult({ ok: true, uid: args.uid });
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
@@ -49,11 +49,11 @@ export function registerInteractionTools(server: McpServer): void {
 
   server.tool(
     "press_key",
-    "Press a selenium Key name (Enter, Tab, Escape, ArrowDown...) or single char.",
+    "Press a key name (Enter, Tab, Escape, ArrowDown...) or single char. Native backend uses synthetic events.",
     { key: z.string(), uid: z.string().optional().describe("Focus target; default is page body") },
     async (args) => {
       try {
-        await pressKey(args.key, args.uid);
+        await backend.pressKey(args.key, args.uid);
         return jsonResult({ ok: true, key: args.key });
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
@@ -76,11 +76,11 @@ export function registerInteractionTools(server: McpServer): void {
       try {
         if (args.mode === "element") {
           if (!args.uid) throw new Error("uid required for element scroll");
-          await scroll({ kind: "element", uid: args.uid });
+          await backend.scroll({ kind: "element", uid: args.uid });
         } else if (args.mode === "direction") {
-          await scroll({ kind: "direction", direction: args.direction ?? "down", amount: args.amount });
+          await backend.scroll({ kind: "direction", direction: args.direction ?? "down", amount: args.amount });
         } else {
-          await scroll({ kind: "page", x: args.x, y: args.y });
+          await backend.scroll({ kind: "page", x: args.x, y: args.y });
         }
         return jsonResult({ ok: true });
       } catch (err) {

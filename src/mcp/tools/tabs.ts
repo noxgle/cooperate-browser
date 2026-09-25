@@ -1,23 +1,17 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import {
-  activateTab,
-  closeTab,
-  getActiveTab,
-  listTabs,
-  openTab,
-} from "../../firefox/contexts.js";
+import type { Backend } from "../../firefox/backends/backend.js";
 import { jsonResult, errorResult } from "./_helpers.js";
 
 const tabRef = {
-  tabId: z.string().optional().describe("Window handle from list_tabs (preferred)"),
+  tabId: z.string().optional().describe("Tab id from list_tabs (preferred)"),
   index: z.number().int().min(0).optional().describe("Tab index from list_tabs"),
 };
 
-export function registerTabTools(server: McpServer): void {
-  server.tool("list_tabs", "List existing user tabs (window handles + URL/title).", {}, async () => {
+export function registerTabTools(server: McpServer, backend: Backend): void {
+  server.tool("list_tabs", "List existing user tabs (ids + URL/title).", {}, async () => {
     try {
-      return jsonResult({ tabs: await listTabs() });
+      return jsonResult({ tabs: await backend.listTabs() });
     } catch (err) {
       return errorResult(err instanceof Error ? err.message : String(err));
     }
@@ -25,7 +19,7 @@ export function registerTabTools(server: McpServer): void {
 
   server.tool("get_active_tab", "Return the currently active tab.", {}, async () => {
     try {
-      return jsonResult({ tab: await getActiveTab() });
+      return jsonResult({ tab: await backend.getActiveTab() });
     } catch (err) {
       return errorResult(err instanceof Error ? err.message : String(err));
     }
@@ -37,7 +31,7 @@ export function registerTabTools(server: McpServer): void {
     tabRef,
     async (args) => {
       try {
-        return jsonResult({ tab: await activateTab(args) });
+        return jsonResult({ tab: await backend.activateTab(args) });
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }
@@ -50,7 +44,7 @@ export function registerTabTools(server: McpServer): void {
     { url: z.string().optional().describe("https://... / about:blank") },
     async (args) => {
       try {
-        return jsonResult({ tab: await openTab(args.url) });
+        return jsonResult({ tab: await backend.openTab(args.url) });
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }
@@ -60,7 +54,7 @@ export function registerTabTools(server: McpServer): void {
   server.tool("close_tab", "Close a tab (default: active). Never closes the last-chance state silently.", tabRef, async (args) => {
     try {
       const hasRef = args.tabId !== undefined || args.index !== undefined;
-      return jsonResult(await closeTab(hasRef ? args : undefined));
+      return jsonResult(await backend.closeTab(hasRef ? args : undefined));
     } catch (err) {
       return errorResult(err instanceof Error ? err.message : String(err));
     }

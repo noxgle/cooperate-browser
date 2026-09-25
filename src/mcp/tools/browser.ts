@@ -1,13 +1,11 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import { status } from "../../firefox/connection.js";
-import { getActiveTab, listTabs } from "../../firefox/contexts.js";
-import { getPageInfo } from "../../firefox/inspection.js";
+import type { Backend } from "../../firefox/backends/backend.js";
 import { jsonResult, errorResult } from "./_helpers.js";
 
-export function registerBrowserTools(server: McpServer): void {
-  server.tool("browser_status", "Check whether the bridge is attached to Firefox via geckodriver.", {}, async () => {
+export function registerBrowserTools(server: McpServer, backend: Backend): void {
+  server.tool("browser_status", "Check whether the bridge is attached to Firefox.", {}, async () => {
     try {
-      return jsonResult(status());
+      return jsonResult({ ...backend.status(), backend: backend.name });
     } catch (err) {
       return errorResult(err instanceof Error ? err.message : String(err));
     }
@@ -20,12 +18,13 @@ export function registerBrowserTools(server: McpServer): void {
     async () => {
       try {
         const [st, tabs, active, page] = await Promise.all([
-          Promise.resolve(status()),
-          listTabs(),
-          getActiveTab().catch(() => null),
-          getPageInfo().catch(() => null),
+          Promise.resolve(backend.status()),
+          backend.listTabs(),
+          backend.getActiveTab().catch(() => null),
+          backend.getPageInfo().catch(() => null),
         ]);
         return jsonResult({
+          backend: backend.name,
           connected: st.connected,
           geckodriverUrl: st.geckodriverUrl,
           windows: 1,

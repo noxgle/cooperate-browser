@@ -3,10 +3,14 @@ import { MarionetteBackend } from "./marionette.js";
 import { NativeBackend } from "./native.js";
 
 export function backendFromEnv(env: NodeJS.ProcessEnv = process.env): Backend {
-  const name = (env.FF_BACKEND ?? "marionette").toLowerCase();
+  const name = (env.FF_BACKEND ?? "native").toLowerCase();
   if (name === "native") return new NativeBackend();
   if (name === "marionette") return new MarionetteBackend();
-  throw new Error(`unknown FF_BACKEND='${env.FF_BACKEND}' (expected 'native' or 'marionette')`);
+  throw new Error(
+    `unknown FF_BACKEND='${env.FF_BACKEND}' (expected 'native' or 'marionette'). ` +
+      `Native needs the extension + Python host (native/README.md); ` +
+      `marionette needs Firefox --marionette + geckodriver --connect-existing.`,
+  );
 }
 
 export function backendNamesFromEnv(env: NodeJS.ProcessEnv = process.env): BackendName[] {
