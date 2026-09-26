@@ -75,4 +75,10 @@ export interface Backend {
   waitForElementVisible(strategy: LocatorStrategy, selector: string, timeoutMs?: number): Promise<{ uid: string; snapshotId: number }>;
   waitForDomChange(opts?: { timeoutMs?: number; selector?: string }): Promise<{ changed: boolean; fingerprint: string }>;
   takeScreenshot(): Promise<ScreenshotResult>;
+
+  // Lifecycle (agent-driven): spawn a plain browser on a TEST profile and
+  // wait until the control plane sees it. No flags, no automation mode.
+  // There is intentionally no shutdown_browser: closing the user's browser
+  // from the agent is out of scope (human owns the window lifecycle).
+  launchBrowser(profile?: string): Promise<{ pid: number; profile: string; profileDir: string }>;
 }

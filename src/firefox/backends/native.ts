@@ -265,6 +265,99 @@ export class NativeBackend implements Backend {
     return this.need().call("page.probe", {});
   }
 
+  async launchBrowser(profile?: string): Promise<{ pid: number; profile: string; profileDir: string }> {
+    const { spawn } = await import("node:child_process");
+    const { existsSync, mkdirSync } = await import("node:fs");
+    const { dirname, join } = await import("node:path");
+    const { fileURLToPath } = await import("node:url");
+
+    const name = (profile ?? process.env.FF_AGENT_PROFILE ?? "esr-shared").trim();
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
+      throw new Error(`launch_browser refused: bad profile name '${name}'`);
+    }
+    if (["default", "default-release", "Default"].includes(name) && process.env.FF_ALLOW_MAIN_PROFILE !== "1") {
+      throw new Error(
+        `launch_browser refused: '${name}' looks like a MAIN profile. ` +
+          `The agent only launches test profiles (set FF_ALLOW_MAIN_PROFILE=1 to override).`,
+      );
+    }
+    // Repo root = first ancestor containing package.json of this project.
+    let dir = dirname(fileURLToPath(import.meta.url));
+    let root = "";
+    for (let i = 0; i < 8; i++) {
+      try {
+        const pkg = JSON.parse((await import("node:fs")).readFileSync(join(dir, "package.json"), "utf8") as string) as { name?: string };
+        if (pkg.name === "firefox-shared-session-mcp") {
+          root = dir;
+          break;
+        }
+      } catch {
+        /* keep walking */
+      }
+      const parent = dirname(dir);
+      if (parent === dir) break;
+      dir = parent;
+    }
+    if (!root) throw new Error("launch_browser: repo root not found");
+    const profileDir = join(root, "profiles", name);
+    mkdirSync(profileDir, { recursive: true });
+    if (existsSync(join(profileDir, "lock"))) {
+      throw new Error(
+        `launch_browser refused: profile '${name}' is locked (already running). Attach instead — the agent never opens a second window on one profile.`,
+      );
+    }
+    const candidates = [
+      join(process.env.HOME ?? "", ".local/bin/firefox-esr"),
+      "/home/picon/apps/firefox-esr/firefox",
+    ];
+    const pathDirs = (process.env.PATH ?? "").split(":");
+    for (const d of pathDirs) {
+      candidates.push(join(d, "firefox-esr"), join(d, "firefox"));
+    }
+    const bin = candidates.find((c) => {
+      try {
+        return c.length > 0 && existsSync(c);
+      } catch {
+        return false;
+      }
+    });
+    if (!bin) throw new Error("launch_browser: no firefox-esr/firefox binary found (run scripts/install-esr.sh install)");
+    const child = spawn(bin, ["--no-remote", "--profile", profileDir, "about:blank"], {
+      detached: true,
+      stdio: "ignore",
+      env: { ...process.env, MOZ_NO_REMOTE: "1" },
+    });
+    child.unref();
+    const pid = child.pid;
+    if (!pid) throw new Error("launch_browser: spawn failed (no pid)");
+    // Wait until OUR pid shows up in the host's instance scan (proof the
+    // agent's browser — not someone else's — is online), then focus it.
+    const deadline = Date.now() + 30_000;
+    let seen = false;
+    while (Date.now() < deadline) {
+      try {
+        const hello = await this.need().call("host.hello", {});
+        const list = (hello.firefox_instances ?? []) as Array<{ pid: number; profile: string }>;
+        this.instances = list;
+        if (list.some((i) => i.pid === pid)) {
+          seen = true;
+          break;
+        }
+      } catch {
+        /* host/extension not ready yet */
+      }
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    if (!seen) {
+      throw new Error(
+        `launch_browser: firefox started (pid ${pid}) but the control plane did not see it within 30s. ` +
+          `Is the extension installed in profile '${name}' (policies.json / install-esr.sh)?`,
+      );
+    }
+    await this.focusWindow();
+    return { pid, profile: name, profileDir };
+  }
+
   // --- F5: waits + screenshot + downloads ---
   async waitForNavigation(opts?: { timeoutMs?: number; urlContains?: string }): Promise<{ url: string; title: string }> {
     const res = await this.need().call("wait.nav", { ...(opts ?? {}) });
