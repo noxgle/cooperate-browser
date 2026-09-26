@@ -126,8 +126,29 @@ class Host:
                 "result": {
                     "host": "ffmcp-python/0.4.0",
                     "firefox_instances": list_firefox_instances(),
+                    "proc_visible": visible_pid_count(),
                 },
             })
+            return
+        if method == "shot.save":
+            # Chunk-limited MCP clients (e.g. one) cannot swallow base64
+            # screenshots: persist to /tmp and return the path; the agent
+            # reads the file with its own file tools, outside MCP chunks.
+            try:
+                import base64 as _b64
+                raw_path = str(params.get("path", ""))
+                dest = os.path.realpath(raw_path)
+                if not dest.startswith("/tmp/") or dest in ("/tmp", "/tmp/"):
+                    raise ValueError("saveTo must be a file inside /tmp/")
+                os.makedirs(os.path.dirname(dest) or "/tmp", exist_ok=True)
+                data = _b64.b64decode(params.get("base64", ""), validate=True)
+                if len(data) > 25 * 1024 * 1024:
+                    raise ValueError("screenshot too large (>25MB)")
+                with open(dest, "wb") as f:
+                    f.write(data)
+                reply({"id": mid, "ok": True, "result": {"savedTo": dest, "bytes": len(data)}})
+            except (ValueError, OSError) as exc:
+                reply({"id": mid, "ok": False, "error": f"shot.save refused: {exc}"})
             return
         if method == "ui.focus":
             # Host-side X11 action: raise the serving window so the operator
@@ -196,6 +217,15 @@ class Host:
 
         await asyncio.start_server(on_bridge, "127.0.0.1", TCP_PORT)
         print(f"[ffmcp-host] tcp bridges on 127.0.0.1:{TCP_PORT}", file=sys.stderr)
+
+def visible_pid_count():
+    """How many PIDs can we see at all — sandbox detector (<20 = hidden /proc)."""
+    try:
+        import glob
+        return sum(1 for p in glob.glob("/proc/[0-9]*") if p.split("/")[2].isdigit())
+    except Exception:
+        return 0
+
 
 def list_firefox_instances():
     """Best-effort scan of running Firefox processes (pid + profile).

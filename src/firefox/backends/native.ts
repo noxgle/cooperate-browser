@@ -11,6 +11,7 @@ import { getConfig } from "../connection.js";
 import type {
   Backend,
   BackendName,
+  ScreenshotOptions,
   ScreenshotResult,
   TabRef,
   TextResult,
@@ -29,6 +30,8 @@ export class NativeBackend implements Backend {
   private snapshotGen = 1;
   // Firefox processes seen by the host at connect time (multi-instance guard).
   private instances: Array<{ pid: number; profile: string }> = [];
+  private procBlind = false;
+  private noBrowser = false;
 
   /** Does a scanned profile path/name match the expected FF_PROFILE? */
   private static profileMatches(scanned: string, expected: string): boolean {
@@ -49,8 +52,13 @@ export class NativeBackend implements Backend {
       this.instances = Array.isArray(list)
         ? (list as Array<{ pid: number; profile: string }>)
         : [];
+      const procs = Number(hello.proc_visible ?? 0);
+      this.procBlind = this.instances.length === 0 && procs > 0 && procs < 20;
+      this.noBrowser = this.instances.length === 0 && procs >= 20;
     } catch {
       this.instances = [];
+      this.procBlind = false;
+      this.noBrowser = false;
     }
     // FF_PROFILE enforcement: refuse a connection whose landscape has no
     // matching instance (blind scan [] is warned in status(), not refused —
@@ -74,11 +82,9 @@ export class NativeBackend implements Backend {
   status(): ConnectionStatus {
     const cfg = getConfig();
     const ambiguous = this.instances.length > 1;
-    // Empty scan + live extension connection = blind host (e.g. MCP sandbox
-    // hiding /proc). At least one Firefox MUST exist (it serves us), so an
-    // empty list proves blindness, not absence. Writes stay allowed (blocking
-    // everything would brick sandboxed setups) but flagged loudly.
-    const unknown = this.client !== null && this.instances.length === 0;
+    // Empty scan means: sandboxed /proc (blind) OR genuinely no Firefox.
+    // proc_visible from hello distinguishes them (<20 pids = sandbox).
+    const unknown = this.client !== null && this.instances.length === 0 && this.procBlind;
     return {
       connected: this.client !== null,
       geckodriverUrl: "native-extension (no geckodriver)",
@@ -89,7 +95,9 @@ export class NativeBackend implements Backend {
           ? `attached to native host, BUT ${this.instances.length} Firefox instances run — verify visually which one serves (xprop _NET_WM_PID)`
           : unknown
             ? "attached to native host (process scan blind — single instance NOT verifiable, confirm visually)"
-            : "attached to native host",
+            : this.noBrowser
+              ? "attached to native host, but NO Firefox process is visible — start it (plain firefox, test profile), then reconnect"
+              : "attached to native host",
       firefoxInstances: this.instances,
       instanceAmbiguous: ambiguous || undefined,
       instanceUnknown: unknown || undefined,
@@ -193,13 +201,16 @@ export class NativeBackend implements Backend {
    * >1 Firefox runs (otherwise the agent may act in a hidden window while
    * the operator watches another). Reads stay allowed. The operator closes
    * the extra instance (or stops its bridge) and retries — explicit, safe.
+   * Escape hatch FF_ALLOW_MULTI=1 (operator accepts ambiguity knowingly;
+   * logged in status message).
    */
   private requireSingleInstance(op: string): void {
-    if (this.instances.length > 1) {
+    if (this.instances.length > 1 && process.env.FF_ALLOW_MULTI !== "1") {
       const who = this.instances.map((i) => `pid ${i.pid} (${i.profile})`).join(", ");
       throw new Error(
         `${op} refused: ${this.instances.length} Firefox instances run (${who}). ` +
-          `Close the extra window(s) so agent and human share ONE instance, then retry.`,
+          `Close the extra window(s) so agent and human share ONE instance, then retry ` +
+          `(or set FF_ALLOW_MULTI=1 to proceed knowingly).`,
       );
     }
   }
@@ -404,9 +415,16 @@ export class NativeBackend implements Backend {
     const res = await this.need().call("wait.dom", { ...(opts ?? {}) });
     return res as unknown as { changed: boolean; fingerprint: string };
   }
-  async takeScreenshot(): Promise<ScreenshotResult> {
-    const res = await this.need().call("shot.capture", {});
-    return res as unknown as ScreenshotResult;
+  async takeScreenshot(opts?: ScreenshotOptions): Promise<ScreenshotResult> {
+    const format = opts?.format === "jpeg" ? "jpeg" : "png";
+    const quality = Math.min(Math.max(opts?.quality ?? 60, 1), 100);
+    const res = await this.need().call("shot.capture", { format, quality });
+    const shot = res as unknown as ScreenshotResult;
+    if (opts?.saveTo) {
+      const saved = await this.need().call("shot.save", { base64: shot.base64, path: opts.saveTo });
+      return { tabId: shot.tabId, mimeType: shot.mimeType, base64: "", bytes: shot.bytes, savedTo: String(saved.savedTo ?? opts.saveTo) };
+    }
+    return shot;
   }
   async listDownloads(): Promise<Array<Record<string, unknown>>> {
     const res = await this.need().call("dl.list", {});
