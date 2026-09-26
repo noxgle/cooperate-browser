@@ -1,10 +1,10 @@
-# Session log format
+# Session Log Format
 
-- Location: `logs/session-<SESSION_ID|timestamp>.jsonl` (override with `SESSION_LOG_PATH`).
+- Location: `logs/session-<SESSION_ID|timestamp>.jsonl` (override with `SESSION_LOG_PATH` environment variable).
 - One JSON object per line; never pretty-printed; safe to `tail`/`grep`.
 - The bridge currently logs tool timing hooks only when the MCP middleware path is enabled; `scripts/e2e-*.mjs` report step timings to stdout instead. Manual sessions use the summary row below.
 
-## Event row
+## Event Row
 
 ```json
 {
@@ -20,28 +20,28 @@
 | field | meaning |
 |---|---|
 | `sessionId` | `SESSION_ID` or generated `poc-<ts>`; groups one validation run |
-| `ts` | ISO-8601 event time |
+| `ts` | ISO-8601 event timestamp |
 | `tool` | MCP tool name (`navigate`, `click`, …) |
 | `ok` | whether the tool returned success |
-| `ms` | handler duration |
-| `detail` | optional short context, redacted, max 2000 chars |
+| `ms` | handler duration in milliseconds |
+| `detail` | optional short context string, redacted, max 2000 chars |
 
-## Session summary row (per prompt.md measurement)
+## Session Summary Row (per prompt.md measurement)
 
 Record one summary per scenario in `docs/validation-data/<scenario>.json`:
 
 ```json
 {
-  "zadanie": "research — 3 karty, agent czyta i otwiera źródło",
-  "liczba_akcji_agenta": 9,
-  "liczba_bledow": 0,
-  "liczba_manualnych_przejec": 1,
-  "liczba_ulat_sync": 0,
-  "czy_restartowano_browser": false,
-  "liczba_restartow": 0,
-  "czy_sesja_logowania_zachowana": true,
-  "czy_agent_oszczedzil_czas": "tak, ~8 min vs ręczne przeklejanie",
-  "notatki": "bez sekretów"
+  "task": "research — 3 tabs, agent reads and opens source",
+  "agent_action_count": 9,
+  "error_count": 0,
+  "manual_handoff_count": 1,
+  "ui_loss_count": 0,
+  "browser_restarted": false,
+  "restart_count": 0,
+  "login_session_preserved": true,
+  "agent_saved_time": "yes, ~8 min vs manual copy-paste",
+  "notes": "no secrets"
 }
 ```
 

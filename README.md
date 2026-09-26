@@ -1,78 +1,99 @@
-# Firefox shared-session MCP — start od zera
+# Firefox shared-session MCP — start from scratch
 
-Agent AI pracuje w **tej samej** instancji Firefoksa co człowiek, na zwykłym profilu, bez flag automation (`navigator.webdriver === false`).
+The AI agent works in the **same** Firefox instance as the human user, on a standard profile, without automation flags (`navigator.webdriver === false`).
 
-## Wymagania
+## Requirements
 
-- Linux, Node.js ≥ 20.19, Python 3 + `websockets` (`pip install websockets`), curl, `wmctrl`/`xprop` (focus okna, opcjonalnie).
-- Osobny **profil testowy** — agent ma władzę nad podpiętym profilem (ciasteczka, sesje). Nigdy główny profil.
+- Linux, Node.js ≥ 20.19, Python 3 + `websockets` (`pip install websockets`), curl, `wmctrl`/`xprop` (window focus, optional).
+- Separate **test profile** — the agent controls the attached profile (cookies, sessions). Never the main profile.
 
-## Krok 1 — instalacja (raz)
+## Quick start
 
 ```bash
+# 1. Install dependencies
 npm install
-scripts/install-esr.sh install   # Firefox ESR user-local (~/apps, bez sudo) + rozszerzenie na stałe przez policies
-scripts/install-esr.sh status    # wszystko OK?
+
+# 2. Start Firefox with Marionette (default backend)
+firefox --marionette --marionette-port 2828 -P esr-shared &
+
+# 3. Start geckodriver
+geckodriver --connect-existing --marionette-port 2828 --port 4444 &
+
+# 4. Start the MCP bridge
+npm run start
 ```
 
-Skrypt pobiera ESR (SHA256), tworzy profil `profiles/esr-shared`, pakuje rozszerzenie i wymusza instalację polityką. Bez AMO, bez podpisów, w całości automatycznie.
+Or use the `stack.sh` script:
 
-## Przeglądarka: tryb ESR vs normalny
-
-**ESR (zalecany, rozszerzenie na stałe):**
 ```bash
+scripts/stack.sh start
+scripts/stack.sh stop
+scripts/stack.sh status
+```
+
+## Backend: Marionette vs Native
+
+### Marionette (default, regression oracle)
+- Requires `--marionette` and geckodriver (`--connect-existing`).
+- Full functionality: trusted input, full accessibility tree, all operations.
+- Used as a reference point (parity) for Native.
+
+### Native (F1–F5 complete, production-ready)
+- No `--marionette`, no geckodriver, `navigator.webdriver === false`.
+- WebExtension (MV3) → Python WebSocket host → MCP bridge.
+- Parity 12/12 with Marionette (tabs, nav, page, interaction, waits, screenshot, downloads).
+- **Limitations:** synthetic input (`isTrusted=false`), no `about:` pages, visible-tab screenshots only.
+
+```bash
+# Start native:
+FF_BACKEND=native npm run start
+# OR
+scripts/stack.sh --backend native start
+```
+
+## ESR Installation (recommended)
+
+```bash
+scripts/install-esr.sh install   # Firefox ESR user-local (~/apps, no sudo)
+scripts/install-esr.sh status    # everything OK?
 firefox-esr --profile profiles/esr-shared &
-```
-Binarka: `~/.local/bin/firefox-esr` (ESR 140.16.0). Rozszerzenie instaluje się samo z policies przy starcie i **zostaje po restarcie**. Osobny profil obowiązkowy (ESR 140 odmawia profili dotkniętych przez Release 156 — `stack.sh` to wyłapuje).
-
-**Zwykły Release (dev, instalacja tymczasowa):**
-```bash
-firefox --profile profiles/poc-shared &
-```
-Potem ręcznie w przeglądarce: `about:debugging` → This Firefox → Load Temporary Add-on → `native/extension/manifest.json`. Rozszerzenie **znika po zamknięciu** przeglądarki — do codziennej pracy użyj ESR.
-
-W obu trybach: zero flag automation, `navigator.webdriver === false` (sprawdź: `page.probe` przez backend albo `javascript:navigator.webdriver` w konsoli strony → `false`).
-
-## Krok 2 — start (każdorazowo)
-
-```bash
-scripts/stack.sh --backend native start --profile esr-shared --session-id praca-1
+FF_BACKEND=native npm run start
 ```
 
-Stawia: zwykły Firefox + host Pythona + mostek MCP (foreground — terminal zostaje zajęty). Koniec pracy:
-```bash
-scripts/stack.sh stop --session-id praca-1
-```
+The script downloads ESR 140.16.0 (SHA256-verified), creates profile `profiles/esr-shared`, installs the extension via `policies.json` (force_install). No AMO, no signatures, fully automated.
 
-## Krok 3 — agent (raz na klienta)
+## Agent (MCP config)
 
-Wpis MCP (stdio, spawnuje własny mostek):
+MCP entry (stdio, spawns its own bridge):
 ```json
-{ "mcpServers": { "firefox-shared": {
-  "command": "node",
-  "args": ["/ścieżka-do-repo/dist/src/index.js"],
-  "env": { "SESSION_ID": "praca-1",
-           "FF_PROFILE": "esr-shared",
-           "MAX_SNAPSHOT_NODES": "80",
-           "MAX_TEXT_CHARS": "3000" }
-} } }
+{
+  "mcpServers": {
+    "firefox-shared": {
+      "command": "node",
+      "args": ["/path-to-repo/dist/src/index.js"],
+      "env": {
+        "SESSION_ID": "work-1",
+        "FF_PROFILE": "esr-shared",
+        "MAX_SNAPSHOT_NODES": "80",
+        "MAX_TEXT_CHARS": "3000"
+      }
+    }
+  }
+}
 ```
-- `FF_PROFILE` (wymagane w praktyce): profil tego mostka. Brak zgodnej działającej instancji → twardy błąd zamiast cichej pracy na złym profilu. Martwe `GECKODRIVER_URL` przy backendzie native wyrzuć.
-- Limity chunka (`MAX_*`) jw. — zmniejsz, jeśli klient (`one`) odrzuca duże wyniki.
-- `npm run build` po każdej zmianie w `src/`. W `one`: globalnie `~/.config/one/settings.json`, weryfikacja: `/mcp list`.
 
-## Krok 4 — ręcznie (zawsze Ty)
+## Agent loop
 
-1. Pracuj w oknie Firefoksa normalnie (karty, logowanie — haseł nie dyktuj agentowi).
-2. **Jedna instancja naraz** — druga otwarta przeglądarka blokuje zapis agenta (celowo; odczyt działa). Sprawdź: `browser_status` → `instanceAmbiguous`.
-3. Po akcji agenta okno samo wyskakuje na wierzch. Nie widzisz zmian? Porównaj okna (`xprop _NET_WM_PID`) — pisałeś może w innym.
+`get_browser_state` → `list_tabs` → `activate_tab` → `get_visible_text` → `find_elements` → `click`/`type`/`fill` → `wait_*` → verify.
 
-## Pętla agenta
+Element UIDs live for one snapshot — after navigation, run `find_elements` again.
 
-`get_browser_state` → `list_tabs` → `activate_tab` → `get_visible_text` → `find_elements` → `click`/`type`/`fill` → `wait_*` → verify. UID-e elementów żyją jeden snapshot — po nawigacji rób `find_elements` od nowa.
+## Further reading
 
-## Co dalej czytać
-
-- `native/README.md` — backend, host, limity (syntetyczny input, brak `about:`).
-- `docs/native-plan.md` — gate F0, fazy F1–F5, decyzje.
-- `docs/validation-data/` — wyniki scenariuszy; `tests/*.manual.md` — protokoły handoff/restartu.
+- [`AGENTS.md`](AGENTS.md) — OpenCode agent instructions
+- [`native/README.md`](native/README.md) — native backend, host, limitations
+- [`docs/native-plan.md`](docs/native-plan.md) — F0–F5 phases, decisions
+- [`docs/limitations.md`](docs/limitations.md) — live limitations
+- [`docs/validation-report.md`](docs/validation-report.md) — validation results
+- [`tests/scenarios/`](tests/scenarios/) — validation scenarios
+- [`TODO.md`](TODO.md) — planned work

@@ -13,7 +13,7 @@ MCP bridge (TS, FF_BACKEND=native)
 
 ```bash
 # 1. plain Firefox, any profile, NO flags:
-firefox -P <testowy> &
+firefox -P <test-profile> &
 # 2. about:debugging → This Firefox → Load Temporary Add-on → native/extension/manifest.json
 #    (or pack: python3 scripts/pack-extension.py + driver.installAddon for scripted setup)
 # 3. run with native backend (host spawns automatically):
