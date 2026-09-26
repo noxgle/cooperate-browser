@@ -71,10 +71,16 @@ class Host:
             print("[ffmcp-host] extension disconnected", file=sys.stderr)
 
     # ---- bridge side (NDJSON stdio) ----
+    # asyncio caps one NDJSON line at 64KB by default — base64 screenshots
+    # (shot.save) are megabytes. Same limit exists on start_server readers
+    # and the websockets extension channel. Keep all three above any sane
+    # screenshot (shot.save additionally refuses >25MB itself).
+    LINE_LIMIT = 64 * 1024 * 1024
+
     async def serve_stdio(self):
         try:
             loop = asyncio.get_event_loop()
-            reader = asyncio.StreamReader()
+            reader = asyncio.StreamReader(limit=self.LINE_LIMIT)
             await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
         except Exception as exc:
             print(f"[ffmcp-host] no stdio pipe ({exc}); use --standalone for service mode", file=sys.stderr)
@@ -215,7 +221,7 @@ class Host:
                     pass
                 print(f"[ffmcp-host] bridge detached ({peer})", file=sys.stderr)
 
-        await asyncio.start_server(on_bridge, "127.0.0.1", TCP_PORT)
+        await asyncio.start_server(on_bridge, "127.0.0.1", TCP_PORT, limit=Host.LINE_LIMIT)
         print(f"[ffmcp-host] tcp bridges on 127.0.0.1:{TCP_PORT}", file=sys.stderr)
 
 def visible_pid_count():
@@ -329,7 +335,7 @@ async def main():
     standalone = "--standalone" in sys.argv
     host = Host()
     try:
-        server = await websockets.serve(host.on_extension, "127.0.0.1", WS_PORT)
+        server = await websockets.serve(host.on_extension, "127.0.0.1", WS_PORT, max_size=Host.LINE_LIMIT)
     except OSError:
         # Single-host model: the extension talks to exactly one host.
         # No traceback — print who holds the port so the operator can decide.
