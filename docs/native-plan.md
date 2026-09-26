@@ -173,6 +173,20 @@ in `set -euo pipefail` dies by SIGPIPE (use `grep -m1`/python, no pipes);
 CRLF in SHA256SUMS breaks `$` anchors; `set -e` + `| head` masks real RCs
 (always capture the callee's exit code, not the pager's).
 
+## Tool wiring + stack native mode + launch_browser (2026-09-25): DONE
+
+- MCP tools run on the injected `Backend` (`context.ts` singleton,
+  `FF_BACKEND` hard selection, default `native`, no hybrid/fallback);
+  `browser_status`/`get_browser_state` report the backend name.
+- `stack.sh --backend native|marionette` supervises Firefox + host/bridge
+  (or geckodriver) under pidfiles, with a profile/binary version guard
+  (ESR refuses Release-touched profiles).
+- `launch_browser`: the agent opens its own plain Firefox on a test
+  profile (main/locked refused, no shutdown tool by design), verified
+  live ("Bermudy" case).
+- Single-instance discipline + multi-instance guard + orphan reaping
+  as documented above. `npm test` 21/21, typecheck clean.
+
 ## Architecture on this branch
 
 ```
