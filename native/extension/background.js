@@ -472,11 +472,17 @@ async function dispatch(method, p) {
     }
     case "shot.capture": {
       // Visible tab only (tabs API limit, documented).
-      const dataUrl = await browser.tabs.captureVisibleTab(undefined, { format: "png" });
-      const base64 = String(dataUrl).split(",")[1] || "";
+      // format jpeg + quality shrinks output 5-10x for chunk-limited clients.
+      const format = p.format === "jpeg" ? "jpeg" : "png";
+      const quality = Math.min(Math.max(Number(p.quality ?? 60), 1), 100);
+      const opts = format === "jpeg" ? { format, quality } : { format };
+      const dataUrl = await browser.tabs.captureVisibleTab(undefined, opts);
+      const headerEnd = String(dataUrl).indexOf(",");
+      const mimeType = format === "jpeg" ? "image/jpeg" : "image/png";
+      const base64 = headerEnd >= 0 ? String(dataUrl).slice(headerEnd + 1) : "";
       const tabs = await allTabs();
       const active = tabs.find((t) => t.active) || tabs[0];
-      return { tabId: active ? active.id : "", mimeType: "image/png", base64, bytes: Math.round((base64.length * 3) / 4) };
+      return { tabId: active ? active.id : "", mimeType, base64, bytes: Math.round((base64.length * 3) / 4) };
     }
     case "dl.list": {
       const items = await browser.downloads.search({ limit: 20, orderBy: ["-startTime"] });

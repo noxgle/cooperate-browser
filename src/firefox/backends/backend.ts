@@ -27,11 +27,25 @@ export interface TextResult {
   text: string;
 }
 
+export interface ScreenshotOptions {
+  /** Default png (back-compat). jpeg + quality shrinks 5-10x for chunk-limited clients. */
+  format?: "png" | "jpeg";
+  /** JPEG quality 1-100 (default 60). Ignored for png. */
+  quality?: number;
+  /**
+   * Save to a file instead of returning base64 (default /tmp when true
+   * without path... see tool docs). Result carries savedTo + bytes and an
+   * EMPTY base64, so MCP chunks stay small; the agent reads the file itself.
+   */
+  saveTo?: string;
+}
+
 export interface ScreenshotResult {
   tabId: string;
-  mimeType: "image/png";
+  mimeType: "image/png" | "image/jpeg";
   base64: string;
   bytes: number;
+  savedTo?: string;
 }
 
 export interface Backend {
@@ -74,7 +88,7 @@ export interface Backend {
   waitForNavigation(opts?: { timeoutMs?: number; urlContains?: string }): Promise<{ url: string; title: string }>;
   waitForElementVisible(strategy: LocatorStrategy, selector: string, timeoutMs?: number): Promise<{ uid: string; snapshotId: number }>;
   waitForDomChange(opts?: { timeoutMs?: number; selector?: string }): Promise<{ changed: boolean; fingerprint: string }>;
-  takeScreenshot(): Promise<ScreenshotResult>;
+  takeScreenshot(opts?: ScreenshotOptions): Promise<ScreenshotResult>;
 
   // Lifecycle (agent-driven): spawn a plain browser on a TEST profile and
   // wait until the control plane sees it. No flags, no automation mode.

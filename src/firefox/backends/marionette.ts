@@ -44,7 +44,7 @@ import {
   waitForNavigation as aNav,
 } from "../waits.js";
 import { takeScreenshot as aShot } from "../screenshots.js";
-import type { Backend, ScreenshotResult, TabRef, TextResult } from "./backend.js";
+import type { Backend, ScreenshotOptions, ScreenshotResult, TabRef, TextResult } from "./backend.js";
 
 export class MarionetteBackend implements Backend {
   readonly name = "marionette" as const;
@@ -130,7 +130,14 @@ export class MarionetteBackend implements Backend {
   waitForDomChange(opts?: { timeoutMs?: number; selector?: string }): Promise<{ changed: boolean; fingerprint: string }> {
     return aDom(opts);
   }
-  takeScreenshot(): Promise<ScreenshotResult> {
+  takeScreenshot(opts?: ScreenshotOptions): Promise<ScreenshotResult> {
+    // WebDriver screenshot is PNG-only in this PoC; JPEG/saveTo need native.
+    if ((opts?.format ?? "png") !== "png" || opts?.saveTo) {
+      throw new Error(
+        `takeScreenshot(${JSON.stringify(opts ?? {})}) unsupported on marionette backend ` +
+          `(PNG base64 only). Use FF_BACKEND=native for jpeg/saveTo.`,
+      );
+    }
     return aShot();
   }
 
