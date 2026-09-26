@@ -234,8 +234,9 @@ export class NativeBackend implements Backend {
       const who = this.instances.map((i) => `pid ${i.pid} (${i.profile})`).join(", ");
       throw new Error(
         `${op} refused: ${this.instances.length} Firefox instances run (${who}). ` +
-          `Close the extra window(s) so agent and human share ONE instance, then retry ` +
-          `(or set FF_ALLOW_MULTI=1 to proceed knowingly).`,
+          `Close the extra window(s) so agent and human share ONE instance, then retry. ` +
+          `NOTE for operators (not agents): FF_ALLOW_MULTI=1 belongs in the BRIDGE process env ` +
+          `(MCP client settings.json), never in the agent shell — 'export' inside the agent does nothing.`,
       );
     }
   }
