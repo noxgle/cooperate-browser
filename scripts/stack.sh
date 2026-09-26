@@ -269,6 +269,21 @@ do_start_native() {
   mkdir -p "$STACK_DIR" "$profile_dir"
   echo "$BACKEND" >"$BACKEND_FILE"
 
+  # Profile/binary version guard: ESR refuses profiles touched by newer
+  # Release (and vice versa) with a 1-second death. Fail fast instead.
+  if [[ -f "$profile_dir/compatibility.ini" ]]; then
+    local prof_ver bin_ver
+    prof_ver="$(grep -i '^LastVersion=' "$profile_dir/compatibility.ini" | head -1 | cut -d= -f2 | cut -d. -f1 || echo "")"
+    bin_ver="$("$ff_bin" --version 2>/dev/null | grep -oE '[0-9]+' | head -1 || echo "")"
+    if [[ -n "$prof_ver" && -n "$bin_ver" && "$prof_ver" != "$bin_ver" ]]; then
+      echo "BŁĄD: profil $profile_dir był używany przez Firefoksa $prof_ver, a startujesz $bin_ver." >&2
+      echo "  Firefox odmawia profilu z nowszej wersji. Użyj osobnego profilu, np.:" >&2
+      echo "    scripts/stack.sh start --profile esr-shared   (dla ESR)" >&2
+      echo "    scripts/stack.sh start --profile poc-shared --backend marionette   (dla Release 156)" >&2
+      exit 1
+    fi
+  fi
+
   # Unsigned force-install needs signatures off (ESR-only pref).
   # Appended once; never touches other prefs. Test profiles expected
   # (main profiles are blocked by guard_profile without explicit consent).
