@@ -27,11 +27,11 @@ export function registerPageTools(server: McpServer, backend: Backend): void {
 
   server.tool(
     "get_accessibility_tree",
-    "Limited DOM/ARIA adapter snapshot (NOT a native Firefox AX tree). UIDs expire on navigation/DOM change.",
-    {},
-    async () => {
+    "Limited DOM/ARIA adapter snapshot (NOT a native Firefox AX tree). UIDs expire on navigation/DOM change. Keep maxNodes small on chunk-limited clients.",
+    { maxNodes: z.number().int().min(10).max(1000).optional() },
+    async (args) => {
       try {
-        return jsonResult(await backend.getAccessibilitySnapshot());
+        return jsonResult(await backend.getAccessibilitySnapshot(args.maxNodes));
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }

@@ -55,17 +55,25 @@ export class NativeBackend implements Backend {
   status(): ConnectionStatus {
     const cfg = getConfig();
     const ambiguous = this.instances.length > 1;
+    // Empty scan + live extension connection = blind host (e.g. MCP sandbox
+    // hiding /proc). At least one Firefox MUST exist (it serves us), so an
+    // empty list proves blindness, not absence. Writes stay allowed (blocking
+    // everything would brick sandboxed setups) but flagged loudly.
+    const unknown = this.client !== null && this.instances.length === 0;
     return {
       connected: this.client !== null,
       geckodriverUrl: "native-extension (no geckodriver)",
       marionettePort: cfg.marionettePort,
-      message: this.client
-        ? ambiguous
+      message: !this.client
+        ? "not connected"
+        : ambiguous
           ? `attached to native host, BUT ${this.instances.length} Firefox instances run — verify visually which one serves (xprop _NET_WM_PID)`
-          : "attached to native host"
-        : "not connected",
+          : unknown
+            ? "attached to native host (process scan blind — single instance NOT verifiable, confirm visually)"
+            : "attached to native host",
       firefoxInstances: this.instances,
       instanceAmbiguous: ambiguous || undefined,
+      instanceUnknown: unknown || undefined,
     };
   }
 
@@ -136,8 +144,10 @@ export class NativeBackend implements Backend {
     const res = await this.need().call("page.text", { ...(maxChars ? { maxChars } : {}) });
     return res as unknown as TextResult;
   }
-  async getAccessibilitySnapshot(): Promise<AccessibilitySnapshot> {
-    const res = await this.need().call("page.snapshot", {});
+  async getAccessibilitySnapshot(maxNodes?: number): Promise<AccessibilitySnapshot> {
+    const { getConfig: cfg } = await import("../connection.js");
+    const limit = Math.min(Math.max(maxNodes ?? cfg().maxSnapshotNodes, 10), 1000);
+    const res = await this.need().call("page.snapshot", { maxNodes: limit });
     this.snapshotGen += 1;
     const gen = this.snapshotGen;
     const raw = Array.isArray(res.nodes) ? (res.nodes as Array<Record<string, unknown>>) : [];

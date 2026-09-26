@@ -29,8 +29,11 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     marionettePort: num(env.MARIONETTE_PORT, 2828),
     actionDelayMs: num(env.ACTION_DELAY_MS, 120),
     defaultTimeoutMs: num(env.DEFAULT_TIMEOUT_MS, 10_000),
-    maxTextChars: num(env.MAX_TEXT_CHARS, 12_000),
-    maxSnapshotNodes: num(env.MAX_SNAPSHOT_NODES, 300),
+    // Conservative defaults: MCP clients (e.g. `one`) chunk or reject
+    // oversized tool results ("Separator is not found, and chunk exceed
+    // the limit"). Raise via env for clients with bigger previews.
+    maxTextChars: num(env.MAX_TEXT_CHARS, 6_000),
+    maxSnapshotNodes: num(env.MAX_SNAPSHOT_NODES, 150),
     sessionLogPath:
       env.SESSION_LOG_PATH ?? `logs/session-${env.SESSION_ID ?? now}.jsonl`,
     sessionId: env.SESSION_ID ?? `poc-${now}`,

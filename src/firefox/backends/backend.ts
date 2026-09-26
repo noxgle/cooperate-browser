@@ -56,7 +56,7 @@ export interface Backend {
   // F3: inspection
   getPageInfo(): Promise<PageInfo>;
   getVisibleText(maxChars?: number): Promise<TextResult>;
-  getAccessibilitySnapshot(): Promise<AccessibilitySnapshot>;
+  getAccessibilitySnapshot(maxNodes?: number): Promise<AccessibilitySnapshot>;
 
   // F4: interaction
   findElements(

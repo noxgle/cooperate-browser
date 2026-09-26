@@ -94,8 +94,8 @@ export class MarionetteBackend implements Backend {
   getVisibleText(maxChars?: number): Promise<TextResult> {
     return aText(maxChars);
   }
-  getAccessibilitySnapshot(): Promise<AccessibilitySnapshot> {
-    return aSnap();
+  getAccessibilitySnapshot(maxNodes?: number): Promise<AccessibilitySnapshot> {
+    return aSnap(maxNodes);
   }
 
   findElements(

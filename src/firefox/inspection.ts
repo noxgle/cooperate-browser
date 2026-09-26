@@ -117,9 +117,9 @@ return { nodes: out, hitLimit: els.length > maxNodes };
  * bounded list of actionable nodes. UIDs are short-lived; any navigation or
  * DOM change bumps the snapshot generation and callers must re-inspect.
  */
-export async function getAccessibilitySnapshot(): Promise<AccessibilitySnapshot> {
+export async function getAccessibilitySnapshot(maxNodes?: number): Promise<AccessibilitySnapshot> {
   const driver = await ensureConnected();
-  const limit = getConfig().maxSnapshotNodes;
+  const limit = Math.min(Math.max(maxNodes ?? getConfig().maxSnapshotNodes, 10), 1000);
   const raw = (await driver.executeScript(SNAPSHOT_SCRIPT, limit).catch(() => ({
     nodes: [],
     hitLimit: false,

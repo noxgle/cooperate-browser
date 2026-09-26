@@ -14,8 +14,10 @@ This file is normative for the PoC: anything here is a boundary, not a roadmap.
 
 ## Inspection / interaction
 
-- `get_accessibility_tree` is a **bounded DOM/ARIA adapter**, not a native accessibility tree. It collects `a,button,input,select,textarea,[role],[tabindex],h1-h3` up to `MAX_SNAPSHOT_NODES` (default 300). Shadow DOM, cross-origin frames, canvas-only UIs and full AX roles are not covered.
-- `get_visible_text` truncates at `MAX_TEXT_CHARS` (default 12 000) and reports `truncated:true` with total `chars`.
+- `get_accessibility_tree` is a **bounded DOM/ARIA adapter**, not a native accessibility tree. It collects `a,button,input,select,textarea,[role],[tabindex],h1-h3` up to `MAX_SNAPSHOT_NODES` (default 150) with optional per-call `maxNodes`. Shadow DOM, cross-origin frames, canvas-only UIs and full AX roles are not covered.
+- `get_visible_text` truncates at `MAX_TEXT_CHARS` (default 6 000) and reports `truncated:true` with total `chars`.
+- **MCP clients chunk large results**: `one` rejects oversized tool outputs (`Separator is not found, and chunk exceed the limit`). If it hits, lower `MAX_SNAPSHOT_NODES`/`MAX_TEXT_CHARS` in the client's MCP env or pass smaller `maxChars`/`maxNodes` per call. Defaults are conservative on purpose.
+- **Sandboxed MCP hosts hide `/proc`**: the multi-instance guard then reports `firefoxInstances: []` + `instanceUnknown: true` (an empty scan with a live extension proves blindness, not absence). Single-instance discipline cannot be verified there — confirm visually which window serves.
 - Element UIDs look like `e<snapshot>-<n>` and are **single-snapshot**: any navigation or explicit re-snapshot invalidates them. Stale use returns `stale element '…': DOM changed. Call find_elements again…`. Verified live in `scripts/e2e-interaction.mjs`.
 - `click` tries native click, then scroll-into-view + click, then `executeScript(click)` as a last resort. Pages that block synthetic events may still refuse the fallback click.
 - `type` uses keyboard events (`sendKeys`), optional per-char delay capped at 100 ms. `fill` sets value + fires `input/change` deterministically. Neither bypasses site-side bot detection.

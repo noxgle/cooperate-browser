@@ -17,6 +17,12 @@ export interface ConnectionStatus {
   firefoxInstances?: FirefoxInstanceInfo[];
   /** True when >1 Firefox runs and the serving instance is ambiguous. */
   instanceAmbiguous?: boolean;
+  /**
+   * True when the host could not see ANY process (empty scan) while the
+   * extension is connected — typically an MCP-host sandbox hiding /proc.
+   * Single-instance discipline cannot be verified: confirm visually.
+   */
+  instanceUnknown?: boolean;
 }
 
 let driver: WebDriver | null = null;

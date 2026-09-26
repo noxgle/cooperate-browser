@@ -6,6 +6,8 @@ logs/.bridge-session-*.json
 logs/stack-*/
 !logs/.gitkeep
 profiles/
+.playwright-mpc/
+tmp/
 *.log
 .env
 .DS_Store
