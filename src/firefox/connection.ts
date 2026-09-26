@@ -15,6 +15,8 @@ export interface ConnectionStatus {
   message: string;
   /** Native backend only: Firefox processes seen by the host at connect. */
   firefoxInstances?: FirefoxInstanceInfo[];
+  /** The profile this bridge expects (FF_PROFILE). */
+  expectedProfile?: string;
   /** True when >1 Firefox runs and the serving instance is ambiguous. */
   instanceAmbiguous?: boolean;
   /**

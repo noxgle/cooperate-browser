@@ -15,6 +15,13 @@ export interface BridgeConfig {
   maxSnapshotNodes: number;
   sessionLogPath: string;
   sessionId: string;
+  /**
+   * The profile THIS bridge works with (name or path). Enforced on connect:
+   * no matching running instance -> hard error (silent work on the wrong
+   * profile is exactly the bug class this project keeps hunting).
+   * FF_AGENT_PROFILE stays as a deprecated fallback for launch default.
+   */
+  profile: string;
 }
 
 function num(env: string | undefined, fallback: number): number {
@@ -37,5 +44,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     sessionLogPath:
       env.SESSION_LOG_PATH ?? `logs/session-${env.SESSION_ID ?? now}.jsonl`,
     sessionId: env.SESSION_ID ?? `poc-${now}`,
+    profile: env.FF_PROFILE ?? env.FF_AGENT_PROFILE ?? "esr-shared",
   };
 }

@@ -51,10 +51,15 @@ Wpis MCP (stdio, spawnuje własny mostek):
 { "mcpServers": { "firefox-shared": {
   "command": "node",
   "args": ["/ścieżka-do-repo/dist/src/index.js"],
-  "env": { "SESSION_ID": "praca-1" }
+  "env": { "SESSION_ID": "praca-1",
+           "FF_PROFILE": "esr-shared",
+           "MAX_SNAPSHOT_NODES": "80",
+           "MAX_TEXT_CHARS": "3000" }
 } } }
 ```
-`npm run build` po każdej zmianie w `src/`. W `one`: globalnie `~/.config/one/settings.json`, weryfikacja: `/mcp list`.
+- `FF_PROFILE` (wymagane w praktyce): profil tego mostka. Brak zgodnej działającej instancji → twardy błąd zamiast cichej pracy na złym profilu. Martwe `GECKODRIVER_URL` przy backendzie native wyrzuć.
+- Limity chunka (`MAX_*`) jw. — zmniejsz, jeśli klient (`one`) odrzuca duże wyniki.
+- `npm run build` po każdej zmianie w `src/`. W `one`: globalnie `~/.config/one/settings.json`, weryfikacja: `/mcp list`.
 
 ## Krok 4 — ręcznie (zawsze Ty)
 

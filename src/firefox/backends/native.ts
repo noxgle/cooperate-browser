@@ -30,6 +30,13 @@ export class NativeBackend implements Backend {
   // Firefox processes seen by the host at connect time (multi-instance guard).
   private instances: Array<{ pid: number; profile: string }> = [];
 
+  /** Does a scanned profile path/name match the expected FF_PROFILE? */
+  private static profileMatches(scanned: string, expected: string): boolean {
+    if (scanned === expected) return true;
+    const base = (p: string) => p.split("/").filter(Boolean).pop() ?? p;
+    return base(scanned) === base(expected);
+  }
+
   async ensureConnected(): Promise<void> {
     if (this.client) return;
     this.client = new NativeHostClient();
@@ -44,6 +51,18 @@ export class NativeBackend implements Backend {
         : [];
     } catch {
       this.instances = [];
+    }
+    // FF_PROFILE enforcement: refuse a connection whose landscape has no
+    // matching instance (blind scan [] is warned in status(), not refused —
+    // sandboxed MCP hosts cannot verify at all).
+    const expected = getConfig().profile;
+    if (this.instances.length > 0 && !this.instances.some((i) => NativeBackend.profileMatches(i.profile, expected))) {
+      const running = this.instances.map((i) => `${i.profile} (pid ${i.pid})`).join(", ");
+      await this.disconnect().catch(() => undefined);
+      throw new Error(
+        `FF_PROFILE mismatch: bridge expects '${expected}', but running: ${running}. ` +
+          `Start the right Firefox (or set FF_PROFILE), then reconnect.`,
+      );
     }
   }
 
@@ -74,6 +93,7 @@ export class NativeBackend implements Backend {
       firefoxInstances: this.instances,
       instanceAmbiguous: ambiguous || undefined,
       instanceUnknown: unknown || undefined,
+      expectedProfile: getConfig().profile,
     };
   }
 
@@ -281,7 +301,7 @@ export class NativeBackend implements Backend {
     const { dirname, join } = await import("node:path");
     const { fileURLToPath } = await import("node:url");
 
-    const name = (profile ?? process.env.FF_AGENT_PROFILE ?? "esr-shared").trim();
+    const name = (profile ?? getConfig().profile).trim();
     if (!/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name)) {
       throw new Error(`launch_browser refused: bad profile name '${name}'`);
     }
