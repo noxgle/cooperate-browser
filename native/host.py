@@ -17,6 +17,7 @@ even before the extension connects); everything else requires the extension.
 import asyncio
 import json
 import os
+import re
 import sys
 
 WS_PORT = int(os.environ.get("FF_NATIVE_WS_PORT", "8765"))
@@ -82,15 +83,30 @@ class Host:
             print("[ffmcp-host] refusing stdio bridge: " + BRIDGE_ACTIVE_MSG, file=sys.stderr)
             return
         self.bridge_writer = ("stdio", sys.stdout)
+        idle_since = self.loop.time()
         while True:
-            line = await reader.readline()
-            if not line:
-                break  # bridge went away; extension reconnects to the next host
+            # Orphan reap: a stdio host whose bridge died WITHOUT closing
+            # stdin (terminal-held, killed parent) would squat port 8765
+            # forever, causing cascades of "extension not connected".
+            # Reparented-to-init (ppid 1) + idle bridge = safe to exit.
+            # (--standalone is exempt: stack pidfiles own its lifecycle.)
             try:
-                msg = json.loads(line.decode("utf-8"))
-            except json.JSONDecodeError:
+                line = await asyncio.wait_for(reader.readline(), timeout=5)
+            except asyncio.TimeoutError:
+                line = None  # no traffic, not EOF: run orphan check below
+            if line:
+                idle_since = self.loop.time()
+                try:
+                    msg = json.loads(line.decode("utf-8"))
+                except json.JSONDecodeError:
+                    continue
+                asyncio.create_task(self.handle_bridge_msg(msg, self._reply_stdio))
                 continue
-            asyncio.create_task(self.handle_bridge_msg(msg, self._reply_stdio))
+            if line == b"":
+                break  # EOF: bridge went away cleanly
+            if self.loop.time() - idle_since > 120 and os.getppid() == 1:
+                print("[ffmcp-host] orphaned (ppid 1) and idle: exiting", file=sys.stderr)
+                break
         self.bridge_writer = None
         # stdin closed: terminate so a fresh spawned host can take over
         os._exit(0)
@@ -108,10 +124,19 @@ class Host:
                 "id": mid,
                 "ok": True,
                 "result": {
-                    "host": "ffmcp-python/0.3.0",
+                    "host": "ffmcp-python/0.4.0",
                     "firefox_instances": list_firefox_instances(),
                 },
             })
+            return
+        if method == "ui.focus":
+            # Host-side X11 action: raise the serving window so the operator
+            # SEES what the agent does. Never fails the caller hard — the
+            # bridge treats focus errors as best-effort warnings.
+            try:
+                reply({"id": mid, "ok": True, "result": focus_firefox_window(params.get("pid"))})
+            except RuntimeError as exc:
+                reply({"id": mid, "ok": False, "error": str(exc)})
             return
         try:
             # 20s covers a full extension backoff cycle (max 10s) with margin.
@@ -182,7 +207,6 @@ def list_firefox_instances():
     out = []
     try:
         import glob
-        import re
         for pid in filter(str.isdigit, (p.split("/")[2] for p in glob.glob("/proc/[0-9]*"))):
             try:
                 with open(f"/proc/{pid}/cmdline", "rb") as f:
@@ -223,6 +247,52 @@ def list_firefox_instances():
     parents = {e["ppid"] for e in out}
     out = [e for e in out if e["pid"] not in parents]
     return [{"pid": e["pid"], "profile": e["profile"]} for e in out]
+
+
+def focus_firefox_window(pid=None):
+    """Raise a Firefox window so the operator SEES what the agent does.
+
+    pid: focus a window owned by this Firefox PID (from list_firefox_instances).
+    Without pid: focus the single Firefox window when exactly one exists.
+    Returns {"window": "0x..."} or raises RuntimeError with a clear reason.
+    Headless / no X -> clean error (caller must treat as non-fatal).
+    """
+    import shutil
+    import subprocess
+
+    if shutil.which("wmctrl") is None or shutil.which("xprop") is None:
+        raise RuntimeError("wmctrl/xprop missing (no X tools to raise windows)")
+    if not os.environ.get("DISPLAY"):
+        raise RuntimeError("no DISPLAY (headless, nothing to raise)")
+
+    def run(*args):
+        try:
+            return subprocess.run(list(args), capture_output=True, text=True, timeout=10)
+        except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
+            raise RuntimeError(f"X tool failed: {exc}")
+
+    if pid is not None:
+        wanted = int(pid)
+        ids = (run("wmctrl", "-l").stdout or "").splitlines()
+        for line in ids:
+            parts = line.split(None, 3)
+            if not parts:
+                continue
+            wid = parts[0]
+            prop = run("xprop", "-id", wid, "_NET_WM_PID").stdout or ""
+            m = re.search(r"=\s*(\d+)", prop)
+            if m and int(m.group(1)) == wanted:
+                run("wmctrl", "-i", "-a", wid)
+                return {"window": wid, "pid": wanted}
+        raise RuntimeError(f"no visible window owned by firefox pid {wanted}")
+
+    # No pid: only unambiguous when a single Firefox window exists.
+    wins = [ln.split(None, 3)[0] for ln in (run("wmctrl", "-l").stdout or "").splitlines()
+            if "firefox" in ln.lower() or "mozilla" in ln.lower()]
+    if len(wins) == 1:
+        run("wmctrl", "-i", "-a", wins[0])
+        return {"window": wins[0], "pid": None}
+    raise RuntimeError(f"cannot focus: {len(wins)} firefox windows, pass explicit pid")
 
 
 async def main():

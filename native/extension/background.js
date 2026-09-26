@@ -551,9 +551,13 @@ function waitForLoad(tabId, timeoutMs) {
 // user opens about:debugging and clicks Inspect.)
 try {
   browser.alarms.onAlarm.addListener(() => ensureOpen());
-  browser.alarms.create("ffmcp-keepalive", { periodInMinutes: 0.5 });
+  // Minimum reliable period is 1 minute (sub-minute values are rejected
+  // on some channels, which silently disables the whole watchdog).
+  browser.alarms.create("ffmcp-keepalive", { periodInMinutes: 1 });
   if (browser.runtime && browser.runtime.onStartup) browser.runtime.onStartup.addListener(() => ensureOpen());
-} catch (_) { /* alarms unavailable: reconnect relies on backoff */ }
+} catch (err) {
+  console.error("[ffmcp-native] keepalive alarm failed:", err);
+}
 
 function ensureOpen() {
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;

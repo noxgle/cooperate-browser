@@ -145,9 +145,22 @@ cascades of misleading "extension not connected" errors. Fixed by design:
 - Multi-instance guard (lesson from a live mix-up: writes landed in a
   hidden test window while the operator watched another): `host.hello`
   reports `/proc`-scanned main Firefox instances (pid+profile, children
-  excluded); `browser_status`/`NativeBackend.status()` lists them and sets
+  excluded, default-profile instances included via parenthood check —
+  filtering them caused a false-negative AMBIG);
+  `browser_status`/`NativeBackend.status()` lists them and sets
   `instanceAmbiguous` with an `xprop _NET_WM_PID` hint when >1 runs.
-  Verified live: 1 instance clean, 2 instances flagged with both profiles.
+  Verified live: 1 clean, 2-3 flagged. (Glob `[0-9]` single-digit trap
+  included in lessons.)
+- Same-instance discipline (operator: "agent opens THE SAME one"):
+  mutating tools are REFUSED while ambiguous (reads stay open);
+  `ui.focus` (host-side wmctrl/xprop) raises the serving window
+  best-effort after open/activate/navigate, silent headless.
+  Refusal message verified live with pids/profiles.
+- Orphan-host self-reaping: stdio hosts reparented to init (ppid 1) with
+  120s bridge silence exit themselves instead of squatting port 8765
+  forever (`--standalone` exempt, stack-owned). This was the true cause
+  behind most "extension not connected" cascades — not background death:
+  the extension redials fine whenever the port is actually free.
 
 ## ESR daily-driver installer (2026-09-25): DONE, verified end-to-end
 

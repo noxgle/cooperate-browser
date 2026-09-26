@@ -84,15 +84,20 @@ export class NativeBackend implements Backend {
     return tabs.find((t) => t.active) ?? tabs[0] ?? null;
   }
   async activateTab(ref: TabRef): Promise<TabInfo> {
+    this.requireSingleInstance("activate_tab");
     const res = await this.need().call("tabs.activate", { ...ref });
+    await this.focusWindow();
     return res.tab as TabInfo;
   }
   async openTab(url?: string): Promise<TabInfo> {
+    this.requireSingleInstance("open_tab");
     const res = await this.need().call("tabs.open", { url });
     this.snapshotGen += 1;
+    await this.focusWindow();
     return res.tab as TabInfo;
   }
   async closeTab(ref?: TabRef): Promise<{ closed: TabInfo; active: TabInfo | null }> {
+    this.requireSingleInstance("close_tab");
     const res = await this.need().call("tabs.close", { ...(ref ?? {}) });
     this.snapshotGen += 1;
     return res as unknown as { closed: TabInfo; active: TabInfo | null };
@@ -100,19 +105,24 @@ export class NativeBackend implements Backend {
 
   // --- F2: navigation ---
   async navigate(url: string, tabId?: string): Promise<TabInfo | null> {
+    this.requireSingleInstance("navigate");
     const res = await this.need().call("nav.go", { url, tabId });
     this.snapshotGen += 1;
+    await this.focusWindow();
     return (res.tab ?? null) as TabInfo | null;
   }
   async reload(tabId?: string): Promise<void> {
+    this.requireSingleInstance("reload");
     await this.need().call("nav.reload", { ...(tabId ? { tabId } : {}) });
     this.snapshotGen += 1;
   }
   async goBack(tabId?: string): Promise<void> {
+    this.requireSingleInstance("go_back");
     await this.need().call("nav.back", { ...(tabId ? { tabId } : {}) });
     this.snapshotGen += 1;
   }
   async goForward(tabId?: string): Promise<void> {
+    this.requireSingleInstance("go_forward");
     await this.need().call("nav.forward", { ...(tabId ? { tabId } : {}) });
     this.snapshotGen += 1;
   }
@@ -148,6 +158,31 @@ export class NativeBackend implements Backend {
     return this.snapshotGen;
   }
 
+  /**
+   * Single-shared-instance discipline: state-changing ops are REFUSED while
+   * >1 Firefox runs (otherwise the agent may act in a hidden window while
+   * the operator watches another). Reads stay allowed. The operator closes
+   * the extra instance (or stops its bridge) and retries — explicit, safe.
+   */
+  private requireSingleInstance(op: string): void {
+    if (this.instances.length > 1) {
+      const who = this.instances.map((i) => `pid ${i.pid} (${i.profile})`).join(", ");
+      throw new Error(
+        `${op} refused: ${this.instances.length} Firefox instances run (${who}). ` +
+          `Close the extra window(s) so agent and human share ONE instance, then retry.`,
+      );
+    }
+  }
+
+  /** Best-effort: raise the serving window so the human SEES agent actions. */
+  private async focusWindow(): Promise<void> {
+    try {
+      await this.client?.call("ui.focus", {});
+    } catch {
+      // Headless / no X / ambiguous — visibility is best-effort, never fatal.
+    }
+  }
+
   /** Invalidate element UIDs (call after tab/navigation ops). */
   bumpSnapshot(): void {
     this.snapshotGen += 1;
@@ -181,10 +216,12 @@ export class NativeBackend implements Backend {
   }
 
   async click(uid: string): Promise<void> {
+    this.requireSingleInstance("click");
     this.checkUid(uid);
     await this.need().call("dom.act", { uid, action: "click" });
   }
   async typeText(uid: string, text: string, opts?: { submit?: boolean; clearFirst?: boolean; charDelayMs?: number }): Promise<void> {
+    this.requireSingleInstance("type");
     this.checkUid(uid);
     void opts?.charDelayMs; // synthetic path has no per-char pacing; delay lives in bridge pacing
     await this.need().call("dom.act", {
@@ -194,14 +231,17 @@ export class NativeBackend implements Backend {
     });
   }
   async fill(uid: string, value: string): Promise<void> {
+    this.requireSingleInstance("fill");
     this.checkUid(uid);
     await this.need().call("dom.act", { uid, action: "fill", value });
   }
   async pressKey(key: string, uid?: string): Promise<void> {
+    this.requireSingleInstance("press_key");
     if (uid) this.checkUid(uid);
     await this.need().call("dom.act", { action: "press", key, ...(uid ? { uid } : {}) });
   }
   async scroll(target: ScrollTarget): Promise<void> {
+    this.requireSingleInstance("scroll");
     if (target.kind === "element") {
       this.checkUid(target.uid);
       await this.need().call("dom.act", { uid: target.uid, action: "scrollIntoView" });
