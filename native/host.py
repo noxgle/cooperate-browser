@@ -205,13 +205,24 @@ def list_firefox_instances():
             if not profile and m:
                 profile = m.group(1)
             if not profile:
-                # Bare launcher / helper without a profile (e.g. parent stub):
-                # not an ownable browsing instance, skip to avoid false AMBIG.
-                continue
-            out.append({"pid": int(pid), "profile": profile})
+                # No explicit profile flag: keep as "(default)" candidate;
+                # launcher stubs are removed below via parenthood check.
+                # (Lesson: dropping these caused a false-negative AMBIG
+                # while the operator watched the wrong window.)
+                profile = "(default)"
+            try:
+                with open(f"/proc/{pid}/stat") as f:
+                    ppid = int(f.read().split()[3])
+            except (FileNotFoundError, PermissionError, ValueError, IndexError):
+                ppid = 0
+            out.append({"pid": int(pid), "profile": profile, "ppid": ppid})
     except Exception:
         return []
-    return out
+    # Drop launcher stubs: a collected pid that is the parent of another
+    # collected firefox main is a stub, not a browsing instance.
+    parents = {e["ppid"] for e in out}
+    out = [e for e in out if e["pid"] not in parents]
+    return [{"pid": e["pid"], "profile": e["profile"]} for e in out]
 
 
 async def main():
