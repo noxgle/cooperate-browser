@@ -342,6 +342,19 @@ export class NativeBackend implements Backend {
     if (!root) throw new Error("launch_browser: repo root not found");
     const profileDir = join(root, "profiles", name);
     mkdirSync(profileDir, { recursive: true });
+    // Unsigned force-install needs signatures off (ESR-only pref, same as
+    // install-esr.sh/stack.sh write). Without it policies silently skip us.
+    const { appendFileSync } = await import("node:fs");
+    const userJs = join(profileDir, "user.js");
+    let hasPref = false;
+    try {
+      hasPref = (await import("node:fs")).readFileSync(userJs, "utf8").includes("xpinstall.signatures.required");
+    } catch {
+      /* fresh profile */
+    }
+    if (!hasPref) {
+      appendFileSync(userJs, 'user_pref("xpinstall.signatures.required", false);\nuser_pref("extensions.autoDisableScopes", 0);\n');
+    }
     if (existsSync(join(profileDir, "lock"))) {
       throw new Error(
         `launch_browser refused: profile '${name}' is locked (already running). Attach instead — the agent never opens a second window on one profile.`,
@@ -373,7 +386,9 @@ export class NativeBackend implements Backend {
     if (!pid) throw new Error("launch_browser: spawn failed (no pid)");
     // Wait until OUR pid shows up in the host's instance scan (proof the
     // agent's browser — not someone else's — is online), then focus it.
-    const deadline = Date.now() + 30_000;
+    // 90s: first run on a fresh profile installs the extension via
+    // policies + inits everything, which takes a minute or more.
+    const deadline = Date.now() + 90_000;
     let seen = false;
     while (Date.now() < deadline) {
       try {
