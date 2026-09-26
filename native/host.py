@@ -204,7 +204,11 @@ def list_firefox_instances():
             m = re.search(r"-profile\s+(\S+)", raw.replace("\x00", " "))
             if not profile and m:
                 profile = m.group(1)
-            out.append({"pid": int(pid), "profile": profile or "?"})
+            if not profile:
+                # Bare launcher / helper without a profile (e.g. parent stub):
+                # not an ownable browsing instance, skip to avoid false AMBIG.
+                continue
+            out.append({"pid": int(pid), "profile": profile})
     except Exception:
         return []
     return out
