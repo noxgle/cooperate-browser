@@ -17,6 +17,22 @@ scripts/install-esr.sh status    # wszystko OK?
 
 Skrypt pobiera ESR (SHA256), tworzy profil `profiles/esr-shared`, pakuje rozszerzenie i wymusza instalację polityką. Bez AMO, bez podpisów, w całości automatycznie.
 
+## Przeglądarka: tryb ESR vs normalny
+
+**ESR (zalecany, rozszerzenie na stałe):**
+```bash
+firefox-esr --profile profiles/esr-shared &
+```
+Binarka: `~/.local/bin/firefox-esr` (ESR 140.16.0). Rozszerzenie instaluje się samo z policies przy starcie i **zostaje po restarcie**. Osobny profil obowiązkowy (ESR 140 odmawia profili dotkniętych przez Release 156 — `stack.sh` to wyłapuje).
+
+**Zwykły Release (dev, instalacja tymczasowa):**
+```bash
+firefox --profile profiles/poc-shared &
+```
+Potem ręcznie w przeglądarce: `about:debugging` → This Firefox → Load Temporary Add-on → `native/extension/manifest.json`. Rozszerzenie **znika po zamknięciu** przeglądarki — do codziennej pracy użyj ESR.
+
+W obu trybach: zero flag automation, `navigator.webdriver === false` (sprawdź: `page.probe` przez backend albo `javascript:navigator.webdriver` w konsoli strony → `false`).
+
 ## Krok 2 — start (każdorazowo)
 
 ```bash
