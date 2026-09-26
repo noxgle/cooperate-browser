@@ -14,6 +14,7 @@ This file is normative for the PoC: anything here is a boundary, not a roadmap.
 
 ## Inspection / interaction
 
+- **Agent z shellem omija wszystkie guardy**: `one` ma tool `bash` i samodzielnie ubił proces Firefoksa (`kill <pid>`), gdy ten blokował mu zapis. Żadna dyscyplina po stronie mostka (profile, instancje, odmowy) nie chroni przed agentem, który sięga bezpośrednio do OS. Guardy mostka chronią przed pomyłką, nie przed złośliwością/niefrasobliwością — ufaj agentowi albo odbierz mu basha.
 - `get_accessibility_tree` is a **bounded DOM/ARIA adapter**, not a native accessibility tree. It collects `a,button,input,select,textarea,[role],[tabindex],h1-h3` up to `MAX_SNAPSHOT_NODES` (default 150) with optional per-call `maxNodes`. Shadow DOM, cross-origin frames, canvas-only UIs and full AX roles are not covered.
 - `get_visible_text` truncates at `MAX_TEXT_CHARS` (default 6 000) and reports `truncated:true` with total `chars`.
 - **MCP clients chunk large results**: `one` rejects oversized tool outputs (`Separator is not found, and chunk exceed the limit`). If it hits, lower `MAX_SNAPSHOT_NODES`/`MAX_TEXT_CHARS` in the client's MCP env or pass smaller `maxChars`/`maxNodes` per call. Defaults are conservative on purpose.
