@@ -46,8 +46,16 @@ export class NativeBackend implements Backend {
     await this.client.start();
     // Snapshot the process landscape: with >1 Firefox running, the serving
     // instance is ambiguous (lesson: silent writes to a hidden window).
+    // NOTE: no refusal here — the bridge must boot so browser_status and
+    // launch_browser can recover a wrong/absent landscape. Enforcement
+    // happens per data op in requireProfile().
+    await this.refreshInstances();
+  }
+
+  /** Re-read the process landscape (cheap; keeps ambiguity/profile fresh). */
+  private async refreshInstances(): Promise<void> {
     try {
-      const hello = await this.client.call("host.hello", {});
+      const hello = await this.need().call("host.hello", {});
       const list = hello.firefox_instances;
       this.instances = Array.isArray(list)
         ? (list as Array<{ pid: number; profile: string }>)
@@ -60,16 +68,21 @@ export class NativeBackend implements Backend {
       this.procBlind = false;
       this.noBrowser = false;
     }
-    // FF_PROFILE enforcement: refuse a connection whose landscape has no
-    // matching instance (blind scan [] is warned in status(), not refused —
-    // sandboxed MCP hosts cannot verify at all).
+  }
+
+  /**
+   * FF_PROFILE enforcement per data op (not at connect). Blind scan []
+   * warns in status() instead of refusing (sandboxed MCP hosts cannot
+   * verify at all). status/launch_browser stay always available.
+   */
+  private async requireProfile(op: string): Promise<void> {
+    await this.refreshInstances();
     const expected = getConfig().profile;
     if (this.instances.length > 0 && !this.instances.some((i) => NativeBackend.profileMatches(i.profile, expected))) {
       const running = this.instances.map((i) => `${i.profile} (pid ${i.pid})`).join(", ");
-      await this.disconnect().catch(() => undefined);
       throw new Error(
-        `FF_PROFILE mismatch: bridge expects '${expected}', but running: ${running}. ` +
-          `Start the right Firefox (or set FF_PROFILE), then reconnect.`,
+        `${op} refused: bridge expects FF_PROFILE '${expected}', but running: ${running}. ` +
+          `Start the right Firefox or call launch_browser('${expected}'), then retry.`,
       );
     }
   }
@@ -112,20 +125,24 @@ export class NativeBackend implements Backend {
 
   // --- F1: tabs (spike target) ---
   async listTabs(): Promise<TabInfo[]> {
+    await this.requireProfile("listTabs");
     const res = await this.need().call("tabs.list", {});
     return res.tabs as TabInfo[];
   }
   async getActiveTab(): Promise<TabInfo | null> {
+    await this.requireProfile("getActiveTab");
     const tabs = await this.listTabs();
     return tabs.find((t) => t.active) ?? tabs[0] ?? null;
   }
   async activateTab(ref: TabRef): Promise<TabInfo> {
+    await this.requireProfile("activateTab");
     this.requireSingleInstance("activate_tab");
     const res = await this.need().call("tabs.activate", { ...ref });
     await this.focusWindow();
     return res.tab as TabInfo;
   }
   async openTab(url?: string): Promise<TabInfo> {
+    await this.requireProfile("openTab");
     this.requireSingleInstance("open_tab");
     const res = await this.need().call("tabs.open", { url });
     this.snapshotGen += 1;
@@ -133,6 +150,7 @@ export class NativeBackend implements Backend {
     return res.tab as TabInfo;
   }
   async closeTab(ref?: TabRef): Promise<{ closed: TabInfo; active: TabInfo | null }> {
+    await this.requireProfile("closeTab");
     this.requireSingleInstance("close_tab");
     const res = await this.need().call("tabs.close", { ...(ref ?? {}) });
     this.snapshotGen += 1;
@@ -141,6 +159,7 @@ export class NativeBackend implements Backend {
 
   // --- F2: navigation ---
   async navigate(url: string, tabId?: string): Promise<TabInfo | null> {
+    await this.requireProfile("navigate");
     this.requireSingleInstance("navigate");
     const res = await this.need().call("nav.go", { url, tabId });
     this.snapshotGen += 1;
@@ -148,16 +167,19 @@ export class NativeBackend implements Backend {
     return (res.tab ?? null) as TabInfo | null;
   }
   async reload(tabId?: string): Promise<void> {
+    await this.requireProfile("reload");
     this.requireSingleInstance("reload");
     await this.need().call("nav.reload", { ...(tabId ? { tabId } : {}) });
     this.snapshotGen += 1;
   }
   async goBack(tabId?: string): Promise<void> {
+    await this.requireProfile("goBack");
     this.requireSingleInstance("go_back");
     await this.need().call("nav.back", { ...(tabId ? { tabId } : {}) });
     this.snapshotGen += 1;
   }
   async goForward(tabId?: string): Promise<void> {
+    await this.requireProfile("goForward");
     this.requireSingleInstance("go_forward");
     await this.need().call("nav.forward", { ...(tabId ? { tabId } : {}) });
     this.snapshotGen += 1;
@@ -165,14 +187,17 @@ export class NativeBackend implements Backend {
 
   // --- F3: inspection ---
   async getPageInfo(): Promise<PageInfo> {
+    await this.requireProfile("getPageInfo");
     const res = await this.need().call("page.info", {});
     return res as unknown as PageInfo;
   }
   async getVisibleText(maxChars?: number): Promise<TextResult> {
+    await this.requireProfile("getVisibleText");
     const res = await this.need().call("page.text", { ...(maxChars ? { maxChars } : {}) });
     return res as unknown as TextResult;
   }
   async getAccessibilitySnapshot(maxNodes?: number): Promise<AccessibilitySnapshot> {
+    await this.requireProfile("getAccessibilitySnapshot");
     const { getConfig: cfg } = await import("../connection.js");
     const limit = Math.min(Math.max(maxNodes ?? cfg().maxSnapshotNodes, 10), 1000);
     const res = await this.need().call("page.snapshot", { maxNodes: limit });
@@ -245,6 +270,7 @@ export class NativeBackend implements Backend {
     selector: string,
     opts?: { max?: number; visibleOnly?: boolean },
   ): Promise<{ snapshotId: number; count: number; elements: FoundElement[] }> {
+    await this.requireProfile("findElements");
     const res = await this.need().call("dom.find", {
       strategy, selector,
       ...(opts?.max ? { max: opts.max } : {}),
@@ -257,11 +283,13 @@ export class NativeBackend implements Backend {
   }
 
   async click(uid: string): Promise<void> {
+    await this.requireProfile("click");
     this.requireSingleInstance("click");
     this.checkUid(uid);
     await this.need().call("dom.act", { uid, action: "click" });
   }
   async typeText(uid: string, text: string, opts?: { submit?: boolean; clearFirst?: boolean; charDelayMs?: number }): Promise<void> {
+    await this.requireProfile("typeText");
     this.requireSingleInstance("type");
     this.checkUid(uid);
     void opts?.charDelayMs; // synthetic path has no per-char pacing; delay lives in bridge pacing
@@ -272,16 +300,19 @@ export class NativeBackend implements Backend {
     });
   }
   async fill(uid: string, value: string): Promise<void> {
+    await this.requireProfile("fill");
     this.requireSingleInstance("fill");
     this.checkUid(uid);
     await this.need().call("dom.act", { uid, action: "fill", value });
   }
   async pressKey(key: string, uid?: string): Promise<void> {
+    await this.requireProfile("pressKey");
     this.requireSingleInstance("press_key");
     if (uid) this.checkUid(uid);
     await this.need().call("dom.act", { action: "press", key, ...(uid ? { uid } : {}) });
   }
   async scroll(target: ScrollTarget): Promise<void> {
+    await this.requireProfile("scroll");
     this.requireSingleInstance("scroll");
     if (target.kind === "element") {
       this.checkUid(target.uid);
@@ -296,6 +327,7 @@ export class NativeBackend implements Backend {
 
   /** Read back an input value (verification helper; extension-side). */
   async readValue(uid: string): Promise<string> {
+    await this.requireProfile("readValue");
     this.checkUid(uid);
     const res = await this.need().call("dom.get", { uid });
     return String(res.value ?? "");
@@ -303,6 +335,7 @@ export class NativeBackend implements Backend {
 
   /** Acceptance probe: what does the page see (webdriver flag, UA)? */
   async probePage(): Promise<Record<string, unknown>> {
+    await this.requireProfile("probePage");
     return this.need().call("page.probe", {});
   }
 
@@ -416,10 +449,12 @@ export class NativeBackend implements Backend {
 
   // --- F5: waits + screenshot + downloads ---
   async waitForNavigation(opts?: { timeoutMs?: number; urlContains?: string }): Promise<{ url: string; title: string }> {
+    await this.requireProfile("waitForNavigation");
     const res = await this.need().call("wait.nav", { ...(opts ?? {}) });
     return res as unknown as { url: string; title: string };
   }
   async waitForElementVisible(strategy: LocatorStrategy, selector: string, timeoutMs?: number): Promise<{ uid: string; snapshotId: number }> {
+    await this.requireProfile("waitForElementVisible");
     await this.need().call("wait.element", { strategy, selector, ...(timeoutMs ? { timeoutMs } : {}) });
     const found = await this.findElements(strategy, selector, { max: 1, visibleOnly: true });
     const first = found.elements[0];
@@ -427,10 +462,12 @@ export class NativeBackend implements Backend {
     return { uid: first.uid, snapshotId: found.snapshotId };
   }
   async waitForDomChange(opts?: { timeoutMs?: number; selector?: string }): Promise<{ changed: boolean; fingerprint: string }> {
+    await this.requireProfile("waitForDomChange");
     const res = await this.need().call("wait.dom", { ...(opts ?? {}) });
     return res as unknown as { changed: boolean; fingerprint: string };
   }
   async takeScreenshot(opts?: ScreenshotOptions): Promise<ScreenshotResult> {
+    await this.requireProfile("takeScreenshot");
     const format = opts?.format === "jpeg" ? "jpeg" : "png";
     const quality = Math.min(Math.max(opts?.quality ?? 60, 1), 100);
     const res = await this.need().call("shot.capture", { format, quality });
@@ -442,6 +479,7 @@ export class NativeBackend implements Backend {
     return shot;
   }
   async listDownloads(): Promise<Array<Record<string, unknown>>> {
+    await this.requireProfile("listDownloads");
     const res = await this.need().call("dl.list", {});
     return (res.downloads ?? []) as Array<Record<string, unknown>>;
   }
