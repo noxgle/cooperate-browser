@@ -62,7 +62,7 @@ FF_BACKEND=native npm run start
 
 The script downloads ESR 140.16.0 (SHA256-verified), creates profile `profiles/esr-shared`, installs the extension via `policies.json` (force_install). No AMO, no signatures, fully automated.
 
-## Agent (MCP config)
+## Agent (MCP config) — pełna instrukcja: [`docs/agent-setup.md`](docs/agent-setup.md)
 
 MCP entry (stdio, spawns its own bridge):
 ```json
