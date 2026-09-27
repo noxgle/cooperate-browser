@@ -255,6 +255,15 @@ export class NativeBackend implements Backend {
     this.snapshotGen += 1;
   }
 
+  private async pidAlive(pid: number): Promise<boolean> {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   // --- F4: interaction (synthetic events; see F0 verdict) ---
   private registry = new Map<string, number>();
 
@@ -340,7 +349,7 @@ export class NativeBackend implements Backend {
     return this.need().call("page.probe", {});
   }
 
-  async launchBrowser(profile?: string): Promise<{ pid: number; profile: string; profileDir: string }> {
+  async launchBrowser(profile?: string): Promise<{ pid: number; profile: string; profileDir: string; attached?: boolean }> {
     const { spawn } = await import("node:child_process");
     const { existsSync, mkdirSync } = await import("node:fs");
     const { dirname, join } = await import("node:path");
@@ -389,10 +398,31 @@ export class NativeBackend implements Backend {
     if (!hasPref) {
       appendFileSync(userJs, 'user_pref("xpinstall.signatures.required", false);\nuser_pref("extensions.autoDisableScopes", 0);\n');
     }
-    if (existsSync(join(profileDir, "lock"))) {
-      throw new Error(
-        `launch_browser refused: profile '${name}' is locked (already running). Attach instead — the agent never opens a second window on one profile.`,
-      );
+    // Attach-first: a lock held by a LIVE pid means "already open" — return
+    // it instead of spawning a duplicate (the duplicate spiral from live
+    // testing). A lock pointing at a DEAD pid is stale: remove and proceed.
+    const lockPath = join(profileDir, "lock");
+    if (existsSync(lockPath)) {
+      const { readlinkSync } = await import("node:fs");
+      let holder = 0;
+      try {
+        const m = /:(\d+)\s*$/.exec(readlinkSync(lockPath));
+        holder = m ? Number(m[1]) : 0;
+      } catch {
+        holder = 0;
+      }
+      const alive = holder > 0 && (await this.pidAlive(holder));
+      if (alive) {
+        await this.focusWindow();
+        return { pid: holder, profile: name, profileDir, attached: true };
+      }
+      const { rmSync } = await import("node:fs");
+      try {
+        rmSync(lockPath, { force: true });
+        rmSync(join(profileDir, ".parentlock"), { force: true });
+      } catch {
+        /* best effort */
+      }
     }
     const candidates = [
       join(process.env.HOME ?? "", ".local/bin/firefox-esr"),
