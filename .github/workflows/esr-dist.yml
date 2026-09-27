@@ -20,16 +20,22 @@ jobs:
         run: |
           set -euo pipefail
           REL="${{ inputs.esr_ver }}esr"
-          BASE="https://archive.mozilla.org/pub/firefox/releases/${REL}/linux-x86_64/en-US"
+          MIRRORS="https://archive.mozilla.org/pub/firefox/releases https://download-installer.cdn.mozilla.net/pub/firefox/releases https://ftp.mozilla.org/pub/firefox/releases"
           mkdir -p dist-work && cd dist-work
-          for ext in tar.xz tar.bz2; do
-            if curl -fsSL --retry 3 -o "firefox-${REL}.${ext}" "${BASE}/firefox-${REL}.${ext}"; then
-              echo "ARCHIVE_EXT=${ext}" >> "$GITHUB_ENV"
-              break
-            fi
+          ARCHIVE_EXT=""; TARBALL_BASE=""
+          for mirror in $MIRRORS; do
+            BASE="$mirror/${REL}/linux-x86_64/en-US"
+            for ext in tar.xz tar.bz2; do
+              if curl -fsSL --retry 3 -o "firefox-${REL}.${ext}" "${BASE}/firefox-${REL}.${ext}"; then
+                ARCHIVE_EXT="$ext"; TARBALL_BASE="$mirror"; break 2
+              fi
+            done
           done
-          test -n "${ARCHIVE_EXT:-}" || { echo "no tarball for $REL"; exit 1; }
-          curl -fsSL -o SHA256SUMS "${BASE%/linux-x86_64/en-US}/SHA256SUMS"
+          test -n "${ARCHIVE_EXT:-}" || { echo "no tarball for $REL on any mirror"; exit 1; }
+          echo "ARCHIVE_EXT=${ARCHIVE_EXT}" >> "$GITHUB_ENV"
+          echo "TARBALL_BASE=${TARBALL_BASE}" >> "$GITHUB_ENV"
+          echo "fetched from $TARBALL_BASE"
+          curl -fsSL -o SHA256SUMS "${TARBALL_BASE}/${REL}/SHA256SUMS"
           python3 - <<'EOF'
           import os
           rel = "${{ inputs.esr_ver }}esr"
