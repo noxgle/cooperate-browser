@@ -1,0 +1,94 @@
+name: esr-dist (Tier-1 fork redistribution)
+# Manual, stability-first: a human pins ESR_VER and clicks "Run workflow".
+# No cron, no "latest" tracking. See docs/native-plan.md (fork section).
+on:
+  workflow_dispatch:
+    inputs:
+      esr_ver:
+        description: "ESR version, e.g. 140.16.0 (tarball must exist upstream)"
+        required: true
+        default: "140.16.0"
+
+permissions:
+  contents: write  # create GitHub Release + upload assets
+
+jobs:
+  dist:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Fetch official tarball + checksums (no pipes that can SIGPIPE)
+        run: |
+          set -euo pipefail
+          REL="${{ inputs.esr_ver }}esr"
+          BASE="https://archive.mozilla.org/pub/firefox/releases/${REL}/linux-x86_64/en-US"
+          mkdir -p dist-work && cd dist-work
+          for ext in tar.xz tar.bz2; do
+            if curl -fsSL --retry 3 -o "firefox-${REL}.${ext}" "${BASE}/firefox-${REL}.${ext}"; then
+              echo "ARCHIVE_EXT=${ext}" >> "$GITHUB_ENV"
+              break
+            fi
+          done
+          test -n "${ARCHIVE_EXT:-}" || { echo "no tarball for $REL"; exit 1; }
+          curl -fsSL -o SHA256SUMS "${BASE%/linux-x86_64/en-US}/SHA256SUMS"
+          python3 - <<'EOF'
+          import os
+          rel = "${{ inputs.esr_ver }}esr"
+          ext = os.environ["ARCHIVE_EXT"]
+          target = f"linux-x86_64/en-US/firefox-{rel}.{ext}"
+          want = None
+          with open("SHA256SUMS", encoding="utf-8", errors="replace") as f:
+              for line in f:
+                  parts = line.replace("\r", "").split()
+                  if len(parts) == 2 and parts[1] == target:
+                      want = parts[0]
+                      break
+          assert want, f"no checksum line for {target}"
+          import hashlib
+          got = hashlib.sha256(open(f"firefox-{rel}.{ext}", "rb").read()).hexdigest()
+          assert want == got, f"SHA256 mismatch want={want[:12]} got={got[:12]}"
+          print(f"OK SHA256 {got[:12]}")
+          EOF
+
+      - name: Repack with provenance (policies stay installer-owned)
+        run: |
+          set -euo pipefail
+          cd dist-work
+          REL="${{ inputs.esr_ver }}esr"
+          # The fork ships byte-identical upstream bits + provenance only:
+          # extract official tarball, drop tandem-provenance.json next to
+          # firefox/, repack. policies.json / profile / XPI are written at
+          # install time by scripts/install-esr.sh (paths contain $HOME).
+          tar xf "firefox-${REL}.${ARCHIVE_EXT}"
+          test -x firefox/firefox || { echo "unexpected tarball layout"; exit 1; }
+          python3 - <<'EOF'
+          import json, datetime
+          rel = "${{ inputs.esr_ver }}esr"
+          doc = {
+              "fork": "noxgle/cooperate-firefox-esr",
+              "branch": "esr-140-cooperate",
+              "upstream": f"https://archive.mozilla.org/pub/firefox/releases/{rel}/",
+              "built": datetime.datetime.utcnow().isoformat() + "Z",
+              "workflow_run": "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}",
+              "note": "Unmodified upstream ESR + this provenance file. Extension policies are applied at install time.",
+          }
+          json.dump(doc, open("firefox/tandem-provenance.json", "w"), indent=2)
+          print("provenance written")
+          EOF
+          tar -cf "../tandem-esr-${{ inputs.esr_ver }}.tar" firefox
+          gzip -9 "../tandem-esr-${{ inputs.esr_ver }}.tar.gz"
+          cd ..
+          sha256sum "tandem-esr-${{ inputs.esr_ver }}.tar.gz" | awk '{print $1}' > "tandem-esr-${{ inputs.esr_ver }}.tar.gz.sha256"
+          ls -la tandem-esr-*
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: tandem-esr-${{ inputs.esr_ver }}
+          name: "tandem ESR ${{ inputs.esr_ver }}"
+          body: |
+            Tier-1 redistribution for cooperate-browser (human+agent shared session).
+            Unmodified upstream Firefox ESR + provenance. Install: `scripts/install-esr.sh`
+            with `FF_ESR_DIST_URL` pointing here (default). Verify: `sha256sum -c`.
+          files: |
+            tandem-esr-${{ inputs.esr_ver }}.tar.gz
+            tandem-esr-${{ inputs.esr_ver }}.tar.gz.sha256

@@ -187,6 +187,13 @@ CRLF in SHA256SUMS breaks `$` anchors; `set -e` + `| head` masks real RCs
 - Single-instance discipline + multi-instance guard + orphan reaping
   as documented above. `npm test` 21/21, typecheck clean.
 
+## Fork distribution Tier-1 (2026-09-27): DONE (infra), first dispatch pending
+
+- Fork: `noxgle/cooperate-firefox-esr`, branch `esr-140-cooperate` (audit anchor; no local clone needed).
+- `.github/workflows/esr-dist.yml`: manual dispatch (`esr_ver`, default 140.16.0) → official tarball + SHA256 verify → repack with `tandem-provenance.json` → GitHub Release `tandem-esr-<ver>` (+`.sha256`). No cron (stability policy: manual updates).
+- `install-esr.sh`: `FF_ESR_DIST_URL` (default: our Releases) with automatic Mozilla CDN fallback (verified live: fallback path green end-to-end).
+- Supply chain: pinned versions, hash-verified at both ends, public workflow log as audit. AMO still not needed on this path.
+
 ## Architecture on this branch
 
 ```

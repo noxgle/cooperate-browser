@@ -11,7 +11,8 @@
 #   scripts/install-esr.sh [--profile NAME] uninstall
 #
 # Env overrides: ESR_VER (default 140.16.0), APPS_DIR (default ~/apps),
-# PROFILE_NAME (default esr-shared).
+# PROFILE_NAME (default esr-shared), FF_ESR_DIST_URL (default: our fork
+# Releases; Mozilla CDN is the automatic fallback).
 set -euo pipefail
 
 ESR_VER="${ESR_VER:-140.16.0}"
@@ -67,26 +68,41 @@ do_install() {
   local force="${EXTRA_FORCE:-0}"
 
   # 1. ESR tarball (skip when present unless --force).
+  # Source: our fork Releases first (FF_ESR_DIST_URL), Mozilla CDN fallback.
   if [[ "$force" -eq 0 ]] && esr_version_ok; then
     echo "--   ESR already present: $("$ESR_BIN" --version), skipping download."
   else
     local rel="${ESR_VER}esr"
+    local dist_base="${FF_ESR_DIST_URL:-https://github.com/noxgle/cooperate-firefox-esr/releases/download}"
     local sums="$BASE_URL/$rel/SHA256SUMS"
     local tmp; tmp="$(mktemp -d)"; trap 'rm -rf "$tmp"' RETURN
-    # Newer ESR ships .tar.xz, older .tar.bz2 — probe in order.
-    local archive="" fname=""
-    for ext in tar.xz tar.bz2; do
-      fname="firefox-$rel.$ext"
-      if curl -fsSL --retry 3 -o "$tmp/$fname" "$BASE_URL/$rel/linux-x86_64/en-US/$fname"; then
-        archive="$ext"; break
-      fi
-    done
-    [[ -n "$archive" ]] || { echo "BŁĄD: brak tarballa dla ESR $ESR_VER" >&2; return 1; }
-    echo "Downloading Firefox ESR $ESR_VER ($archive)…"
-    curl -fsSL -o "$tmp/SHA256SUMS" "$sums"
-    local want got
-    want="$(python3 -c "
-import sys
+    # Fork first: tandem-esr-<ver>.tar.gz + .sha256 (single-file checksum,
+    # no SIGPIPE-prone pipelines). Upstream Mozilla CDN as fallback.
+    local fname="tandem-esr-${ESR_VER}.tar.gz"
+    local from_fork=0 archive=""
+    if curl -fsSL --retry 2 -o "$tmp/$fname" "$dist_base/tandem-esr-${ESR_VER}/$fname" \
+      && curl -fsSL -o "$tmp/$fname.sha256" "$dist_base/tandem-esr-${ESR_VER}/$fname.sha256"; then
+      echo "Downloading tandem ESR $ESR_VER (fork)…"
+      from_fork=1
+    else
+      echo "--   fork release missing, falling back to upstream Mozilla CDN…"
+      # Newer ESR ships .tar.xz, older .tar.bz2 — probe in order.
+      local archive="" ufname=""
+      for ext in tar.xz tar.bz2; do
+        ufname="firefox-$rel.$ext"
+        if curl -fsSL --retry 3 -o "$tmp/$ufname" "$BASE_URL/$rel/linux-x86_64/en-US/$ufname"; then
+          archive="$ext"; fname="$ufname"; break
+        fi
+      done
+      [[ "$from_fork" -eq 1 || -n "$archive" ]] || { echo "BŁĄD: brak tarballa dla ESR $ESR_VER (fork i upstream)" >&2; return 1; }
+      [[ "$from_fork" -eq 1 ]] || echo "Downloading Firefox ESR $ESR_VER ($archive, upstream)…"
+    fi
+    [[ "$from_fork" -eq 1 ]] || curl -fsSL -o "$tmp/SHA256SUMS" "$sums"
+    local want="" got=""
+    if [[ "$from_fork" -eq 1 ]]; then
+      want="$(tr -d '\r\n ' < "$tmp/$fname.sha256")"
+    else
+      want="$(python3 -c "
 target = 'linux-x86_64/en-US/firefox-$rel.$archive'
 for line in open('$tmp/SHA256SUMS', encoding='utf-8', errors='replace'):
     parts = line.replace('\r', '').split()
@@ -94,6 +110,7 @@ for line in open('$tmp/SHA256SUMS', encoding='utf-8', errors='replace'):
         print(parts[0])
         break
 ")"
+    fi
     got="$(sha256sum "$tmp/$fname" | awk '{print $1}')"
     if [[ -z "$want" || "$want" != "$got" ]]; then
       echo "BŁĄD: suma SHA256 niezgodna dla ESR $ESR_VER (want=${want:0:12} got=${got:0:12}, size=$(stat -c%s "$tmp/$fname"))" >&2
