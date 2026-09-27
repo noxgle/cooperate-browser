@@ -1,21 +1,49 @@
 #!/usr/bin/env bash
 # install-esr.sh — repeatable daily-driver setup WITHOUT AMO signing.
-# Installs Firefox ESR user-locally (~/apps, no sudo), creates a dedicated
-# test profile with signatures disabled, packs our extension to XPI and
-# force-installs it via policies.json. Fully non-interactive, idempotent.
+# --browser firefox-esr (default): ESR user-locally (~/apps, no sudo),
+#   dedicated test profile, signatures off, versioned XPI, policies.json
+#   force-install, headless native verify. Fully non-interactive, idempotent.
+# --browser firefox (plain Release): profile + XPI prep only; permanent
+#   install is impossible without AMO signing — use stack.sh --install
+#   web-ext (dev) or manual about:debugging after this.
 #
-#   scripts/install-esr.sh install [--force]   # default
-#   scripts/install-esr.sh status
-#   scripts/install-esr.sh uninstall
+#   scripts/install-esr.sh [--browser firefox-esr|firefox] [--profile NAME] install [--force]
+#   scripts/install-esr.sh [--browser ...] [--profile ...] status
+#   scripts/install-esr.sh [--browser ...] [--profile ...] uninstall
 #
 # Env overrides: ESR_VER (default 140.16.0), APPS_DIR (default ~/apps),
-# PROFILE_NAME (default esr-shared).
+# PROFILE_NAME (default esr-shared), BROWSER (default firefox-esr).
 set -euo pipefail
 
 ESR_VER="${ESR_VER:-140.16.0}"
 APPS_DIR="${APPS_DIR:-$HOME/apps}"
 PROFILE_NAME="${PROFILE_NAME:-esr-shared}"
+BROWSER="${BROWSER:-firefox-esr}"
+
+# Flags may precede or follow the command.
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --browser) BROWSER="$2"; shift 2 ;;
+    --profile) PROFILE_NAME="$2"; shift 2 ;;
+    *) break ;;
+  esac
+done
 CMD="${1:-install}"
+[[ $# -gt 0 ]] && shift || true
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --browser) BROWSER="$2"; shift 2 ;;
+    --profile) PROFILE_NAME="$2"; shift 2 ;;
+    --force) EXTRA_FORCE="1"; shift ;;
+    -h|--help) CMD="help"; shift ;;
+    *) echo "Nieznana opcja: $1" >&2; exit 2 ;;
+  esac
+done
+
+case "$BROWSER" in
+  firefox-esr|firefox) ;;
+  *) echo "BŁĄD: --browser musi być firefox-esr albo firefox (jest: $BROWSER)." >&2; exit 2 ;;
+esac
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 ESR_DIR="$APPS_DIR/firefox-esr"
@@ -35,17 +63,21 @@ esr_version_ok() {
 }
 
 do_status() {
-  echo "== esr daily-driver status =="
-  if esr_version_ok; then echo "OK   ESR: $("$ESR_BIN" --version)"; else echo "DOWN ESR: missing ($ESR_DIR)"; fi
-  [[ -L "$LINK_BIN" ]] && echo "OK   link: $LINK_BIN" || echo "--   link: missing $LINK_BIN"
+  echo "== daily-driver status (browser=${BROWSER}, profile=${PROFILE_NAME}) =="
+  if [[ "$BROWSER" == "firefox-esr" ]]; then
+    if esr_version_ok; then echo "OK   ESR: $("$ESR_BIN" --version)"; else echo "DOWN ESR: missing ($ESR_DIR)"; fi
+    [[ -L "$LINK_BIN" ]] && echo "OK   link: $LINK_BIN" || echo "--   link: missing $LINK_BIN"
+    [[ -f "$POLICIES" ]] && echo "OK   policies: $POLICIES" || echo "--   policies: missing"
+  else
+    command -v firefox >/dev/null 2>&1 && echo "OK   firefox: $(firefox --version)" || echo "DOWN firefox: not in PATH"
+    echo "--   policies: n/a on Release without AMO signing (use --install web-ext / about:debugging)"
+  fi
   [[ -f "$REPO_ROOT/profiles/$PROFILE_NAME/user.js" ]] && echo "OK   profile: profiles/$PROFILE_NAME" || echo "--   profile: missing"
-  [[ -f "$POLICIES" ]] && echo "OK   policies: $POLICIES" || echo "--   policies: missing"
   [[ -f "$XPI" ]] && echo "OK   xpi: $XPI" || echo "--   xpi: missing (repack on next install)"
 }
 
 do_install() {
-  local force=0
-  [[ "${1:-}" == "--force" ]] && force=1
+  local force="${EXTRA_FORCE:-0}"
 
   # 1. ESR tarball (skip when present unless --force).
   if [[ "$force" -eq 0 ]] && esr_version_ok; then
@@ -103,6 +135,16 @@ EOF
   (cd "$REPO_ROOT" && python3 scripts/pack-extension.py --out "$XPI")
   echo "OK   xpi: $XPI"
 
+  if [[ "$BROWSER" != "firefox-esr" ]]; then
+    echo ""
+    echo "Release variant done (profile + XPI prepared). NOTE: permanent install"
+    echo "is IMPOSSIBLE on Release without AMO signing — to work now use:"
+    echo "  npx web-ext run --source-dir native/extension --firefox-profile $PROFILE_DIR --no-reload"
+    echo "  (dev loop, temporary install) or about:debugging → Load Temporary Add-on"
+    echo "== install complete (partial: no policies on Release) =="
+    return 0
+  fi
+
   # 4. policies.json: force-install unsigned XPI (works on ESR with the pref).
   mkdir -p "$DIST_DIR"
   python3 - "$POLICIES" "$XPI" "$EXT_ID" <<'EOF'
@@ -150,7 +192,7 @@ do_uninstall() {
 }
 
 case "$CMD" in
-  install) do_install "${2:-}" ;;
+  install) do_install ;;
   status) do_status ;;
   uninstall) do_uninstall ;;
   -h|--help|help) usage ;;
