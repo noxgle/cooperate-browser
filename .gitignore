@@ -6,7 +6,7 @@ logs/.bridge-session-*.json
 logs/stack-*/
 !logs/.gitkeep
 profiles/
-.playwright-mpc/
+.playwright-mcp/
 tmp/
 *.log
 .env
