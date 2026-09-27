@@ -4,10 +4,10 @@
 #   --backend marionette: Firefox --marionette + geckodriver + mostek (oracle).
 #
 # Użycie:
-#   scripts/stack.sh [--backend native|marionette] [--browser firefox-esr|firefox] start [--profile poc-shared]
+#   scripts/stack.sh [--backend native|marionette] start [--profile esr-shared]
 #     [--session-id handoff-1] [--headless] [--register-mcp] [--allow-main-profile]
 #     [--marionette-port 2828] [--geckodriver-port 4444] [--geckodriver-bin PATH]
-# --browser jawnie wybiera binarkę (default: ESR jeśli jest, inaczej firefox).
+# Przeglądarka zawsze ESR (plain-Release path reverted).
 #   scripts/stack.sh [--backend native|marionette] stop [--session-id handoff-1]
 #   scripts/stack.sh [--backend native|marionette] status [...]
 #
@@ -30,7 +30,6 @@ HEADLESS=""
 GECKO_BIN_OVERRIDE=""
 REGISTER_MCP=""
 ALLOW_MAIN_PROFILE=""
-BROWSER_BIN=""
 
 # Global flags may precede the command: collect them first (after defaults).
 while [[ $# -gt 0 ]]; do
@@ -43,7 +42,6 @@ while [[ $# -gt 0 ]]; do
     --geckodriver-port) GECKO_PORT="$2"; shift 2 ;;
     --geckodriver-bin) GECKO_BIN_OVERRIDE="$2"; shift 2 ;;
     --register-mcp) REGISTER_MCP="1"; shift ;;
-    --browser) BROWSER_BIN="$2"; shift 2 ;;
     --allow-main-profile) ALLOW_MAIN_PROFILE="1"; shift ;;
     *) break ;;
   esac
@@ -65,7 +63,6 @@ while [[ $# -gt 0 ]]; do
     --headless) HEADLESS="1"; shift ;;
     --geckodriver-bin) GECKO_BIN_OVERRIDE="$2"; shift 2 ;;
     --register-mcp) REGISTER_MCP="1"; shift ;;
-    --browser) BROWSER_BIN="$2"; shift 2 ;;
     --allow-main-profile) ALLOW_MAIN_PROFILE="1"; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Nieznana opcja: $1 (patrz: scripts/stack.sh --help)" >&2; exit 2 ;;
@@ -244,25 +241,11 @@ resolve_profile_dir() {
 }
 
 find_firefox_bin() {
-  # Explicit --browser wins; otherwise ESR first (policies-capable daily
-  # path), then plain firefox.
-  if [[ -n "${BROWSER_BIN:-}" ]]; then
-    case "$BROWSER_BIN" in
-      firefox-esr)
-        command -v firefox-esr >/dev/null 2>&1 && { command -v firefox-esr; return 0; }
-        [[ -x "$HOME/.local/bin/firefox-esr" ]] && { echo "$HOME/.local/bin/firefox-esr"; return 0; }
-        echo "BŁĄD: --browser firefox-esr, ale brak binarki (scripts/install-esr.sh install)." >&2
-        return 1 ;;
-      firefox)
-        command -v firefox >/dev/null 2>&1 && { command -v firefox; return 0; }
-        echo "BŁĄD: --browser firefox, ale brak 'firefox' w PATH." >&2
-        return 1 ;;
-      *) echo "BŁĄD: --browser musi być firefox-esr albo firefox." >&2; return 1 ;;
-    esac
-  fi
+  # ESR-only (plain-Release path reverted: unsigned permanent install is
+  # unworkable and agents spiralled duplicate windows).
   if command -v firefox-esr >/dev/null 2>&1; then command -v firefox-esr; return 0; fi
   if [[ -x "$HOME/.local/bin/firefox-esr" ]]; then echo "$HOME/.local/bin/firefox-esr"; return 0; fi
-  if command -v firefox >/dev/null 2>&1; then command -v firefox; return 0; fi
+  echo "BŁĄD: brak firefox-esr. Uruchom: scripts/install-esr.sh install." >&2
   return 1
 }
 

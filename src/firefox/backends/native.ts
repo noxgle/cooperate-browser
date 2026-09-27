@@ -424,14 +424,12 @@ export class NativeBackend implements Backend {
         /* best effort */
       }
     }
+    // ESR-only (plain-Release path reverted): no PATH-scanned firefox.
+    const home = process.env.HOME ?? "";
     const candidates = [
-      join(process.env.HOME ?? "", ".local/bin/firefox-esr"),
-      "/home/picon/apps/firefox-esr/firefox",
+      join(home, ".local/bin/firefox-esr"),
+      join(home, "apps/firefox-esr/firefox"),
     ];
-    const pathDirs = (process.env.PATH ?? "").split(":");
-    for (const d of pathDirs) {
-      candidates.push(join(d, "firefox-esr"), join(d, "firefox"));
-    }
     const bin = candidates.find((c) => {
       try {
         return c.length > 0 && existsSync(c);
