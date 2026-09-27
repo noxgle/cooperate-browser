@@ -410,6 +410,26 @@ export class NativeBackend implements Backend {
       }
     });
     if (!bin) throw new Error("launch_browser: no firefox-esr/firefox binary found (run scripts/install-esr.sh install)");
+    // Profile/binary version guard: ESR refuses profiles touched by newer
+    // Release (downgrade block dialog) instead of starting. Fail fast with
+    // a fresh-profile suggestion rather than spawning a stuck dialog.
+    try {
+      const { execFileSync } = await import("node:child_process");
+      const { readFileSync: readSync } = await import("node:fs");
+      const ini = readSync(join(profileDir, "compatibility.ini"), "utf8");
+      const lastVer = /^\s*LastVersion\s*=\s*(\d+)/im.exec(ini)?.[1] ?? "";
+      const binVer = /(\d+)/.exec(execFileSync(bin, ["--version"], { timeout: 15000 }).toString())?.[1] ?? "";
+      if (lastVer && binVer && lastVer !== binVer) {
+        throw new Error(
+          `launch_browser refused: profile '${name}' was last used by Firefox ${lastVer}, ` +
+            `but this launch would use ${binVer} — Firefox would show a downgrade block instead of starting. ` +
+            `Use a fresh profile name (e.g. '${name}-esr' for ESR, '${name}-rel' for Release) or the matching binary.`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith("launch_browser refused:")) throw err;
+      // Missing ini (fresh profile) or unreadable version: proceed, Firefox decides.
+    }
     const child = spawn(bin, ["--no-remote", "--profile", profileDir, "about:blank"], {
       detached: true,
       stdio: "ignore",
