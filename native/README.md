@@ -1,6 +1,12 @@
 # Native backend: extension + Python host (F1 done, F2–F5 next)
 
-## Docker (Linux): browser + host in one container
+> **Docker path PARKED (2026-09-29): back to host-native ESR daily-driver.**
+> Rationale: MV3 event-page suspend killed the control socket on idle;
+> MV2 persistent fixed it, but container X11 papercuts + dual maintenance
+> (image rebuilds per extension change) outweighed reproducibility gains.
+> Docker files stay in repo for isolated test runs; daily work = below.
+
+## Docker (Linux): browser + host in one container (PARKED, test-only)
 
 Reproducible test/dev environment (NOT a daily-driver replacement — the
 profile lives in a volume, separate from your main browser):
