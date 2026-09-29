@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# ffstack entrypoint: host --standalone first, then plain Firefox GUI.
-# Forwards SIGTERM to both; container lifetime = firefox lifetime.
+# ffstack entrypoint: host --standalone first, then Firefox (GUI by default,
+# --headless with FF_HEADLESS=1, no X needed). Forwards SIGTERM to both;
+# container lifetime = firefox lifetime.
 set -euo pipefail
 
 PROFILE_DIR="${FF_PROFILE_DIR:-/home/ubuntu/esr-shared}"
@@ -20,7 +21,12 @@ cleanup() {
 }
 trap cleanup TERM INT
 
-/opt/firefox-esr/firefox --no-remote --profile "$PROFILE_DIR" about:blank &
+FF_ARGS=(--no-remote --profile "$PROFILE_DIR" about:blank)
+if [[ "${FF_HEADLESS:-0}" == "1" ]]; then
+  FF_ARGS+=(--headless)
+  export MOZ_HEADLESS=1
+fi
+/opt/firefox-esr/firefox "${FF_ARGS[@]}" &
 FF_PID=$!
 
 wait "$FF_PID"

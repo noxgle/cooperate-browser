@@ -1,0 +1,8 @@
+# Headless override: same stack, no X required (no visible window —
+# human+agent hybrid needs the GUI default). Agent/bridge side unchanged.
+# Usage:
+#   docker compose -f native/docker/docker-compose.yml -f native/docker/docker-compose.headless.yml up -d
+services:
+  ffstack:
+    environment:
+      FF_HEADLESS: "1"
