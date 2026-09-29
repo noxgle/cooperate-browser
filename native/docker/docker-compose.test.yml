@@ -1,0 +1,28 @@
+# Parallel test stack on alternate ports: runs ALONGSIDE the default
+# ffstack without fighting over sockets. One variable rules build AND run:
+#   WS_PORT=8766 TCP_PORT=8768 docker compose -f native/docker/docker-compose.test.yml up -d --build
+# Bridge side mirrors it: FF_NATIVE_WS_PORT=8766 FF_NATIVE_TCP_PORT=8768
+# (defaults below = alternate ports; the default stack keeps 8765/8767).
+services:
+  ffstack-test:
+    build:
+      context: ../..
+      dockerfile: native/Dockerfile
+      args:
+        ESR_VER: ${ESR_VER:-140.16.0}
+        WS_PORT: ${WS_PORT:-8766}
+        TCP_PORT: ${TCP_PORT:-8768}
+    image: ffstack-test:local
+    container_name: ffstack-test
+    network_mode: host
+    environment:
+      DISPLAY: ${DISPLAY:-:0}
+      FF_PROFILE_DIR: /home/ubuntu/esr-shared
+      FF_NATIVE_WS_PORT: ${WS_PORT:-8766}
+      FF_NATIVE_TCP_PORT: ${TCP_PORT:-8768}
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - /home/ubuntu/esr-shared
+    shm_size: 2g
+    stdin_open: true
+    tty: true
