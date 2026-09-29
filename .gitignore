@@ -6,6 +6,8 @@ logs/.bridge-session-*.json
 logs/stack-*/
 !logs/.gitkeep
 profiles/
+shots/*
+!shots/.gitkeep
 .playwright-mcp/
 tmp/
 *.log

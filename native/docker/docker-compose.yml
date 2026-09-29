@@ -20,6 +20,10 @@ services:
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:ro
       - ffprofile:/home/ubuntu/esr-shared
+      # Shared screenshots dir (SAME path both sides): saveTo /shots/...
+      # lands on the host where the agent's file tools can read it.
+      # (Container /tmp is its own namespace — saveTo there is invisible.)
+      - ./shots:/shots
     shm_size: 2g
     stdin_open: true
     tty: true

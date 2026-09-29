@@ -10,7 +10,7 @@ export function registerScreenshotTool(server: McpServer, backend: Backend): voi
     {
       format: z.enum(["png", "jpeg"]).optional().describe("Default png (back-compat). jpeg is 5-10x smaller."),
       quality: z.number().int().min(1).max(100).optional().describe("JPEG quality (default 60). Ignored for png."),
-      saveTo: z.string().optional().describe("File inside /tmp/ (e.g. /tmp/shot.jpg): saves there and returns the path instead of base64 — for chunk-limited clients."),
+      saveTo: z.string().optional().describe("File inside /tmp/ (e.g. /tmp/shot.jpg), or /shots/... when running the docker stack (shared dir, readable from host). Saves there and returns the path instead of base64 — for chunk-limited clients."),
     },
     async (args) => {
       try {

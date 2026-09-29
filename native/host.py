@@ -202,8 +202,9 @@ class Host:
                 import base64 as _b64
                 raw_path = str(params.get("path", ""))
                 dest = os.path.realpath(raw_path)
-                if not dest.startswith("/tmp/") or dest in ("/tmp", "/tmp/"):
-                    raise ValueError("saveTo must be a file inside /tmp/")
+                ok_dir = dest.startswith("/tmp/") or dest.startswith("/shots/")
+                if not ok_dir or dest in ("/tmp", "/tmp/", "/shots", "/shots/"):
+                    raise ValueError("saveTo must be a file inside /tmp/ or /shots/")
                 os.makedirs(os.path.dirname(dest) or "/tmp", exist_ok=True)
                 data = _b64.b64decode(params.get("base64", ""), validate=True)
                 if len(data) > 25 * 1024 * 1024:

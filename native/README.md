@@ -16,6 +16,7 @@ docker compose -f native/docker/docker-compose.yml -f native/docker/docker-compo
 - Agent bridge stays ON THE HOST (spawned by `one`), talks over loopback.
 - Verify: window appears → `node scripts/check-native.mjs` (tabs>0) → `page.probe` (`webdriver=false`).
 - Down: `docker compose -f native/docker/docker-compose.yml down` (named volume survives; `down -v` wipes it).
+- Screenshots out: container `/tmp` is its own namespace, invisible from the host. Both compose files mount `./shots` at `/shots` (same path both sides) — agents: `saveTo: "/shots/x.jpg"`, then read via host file tools.
 - Lessons: Dockerfile COPY cannot escape build context (kept `native/`); Ubuntu 24.04 already owns UID 1000 (use `ubuntu` user); buildx resolves `dockerfile:` against context dir.
 
 Chain (no `--marionette`, no geckodriver, no Selenium):

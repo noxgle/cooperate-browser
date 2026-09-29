@@ -8,3 +8,4 @@ services:
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:ro
       - /home/ubuntu/esr-shared
+      - ./shots:/shots
