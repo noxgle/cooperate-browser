@@ -206,6 +206,21 @@ CRLF in SHA256SUMS breaks `$` anchors; `set -e` + `| head` masks real RCs
 - `install-esr.sh`: `FF_ESR_DIST_URL` (default: our Releases) with automatic Mozilla CDN fallback (verified live: fallback path green end-to-end).
 - Supply chain: pinned versions, hash-verified at both ends, public workflow log as audit. AMO still not needed on this path.
 
+## MV2 persistent background (2026-09-29): the flap fix
+
+Root-caused a weeks-long ghost: MV3 backgrounds are **non-persistent event
+pages** (MDN) — Firefox unloads them after ~25-30s idle, killing the control
+socket; alarms only resurrected it minutely. Symptoms misattributed along
+the way: port squatters, CSP, backoff pileups (all real but secondary —
+fixed regardless: single-flight dials, jitter, newest-wins takeover,
+orphan reaping, 64MB line limits, PAGE_ID diagnostics).
+Fix: `manifest_version: 2` + `"persistent": true` (Firefox still fully
+supports MV2) + `execScript()` compat wrapper mapping `tabs.executeScript`
+to MV3-style `[{result}]` (11 call sites, pure funcs only). Proof: 4 min
+idle → instant call green, 3 socket events total (vs dozens before).
+Side catch: IANA removed `<h1>` from example.com — parity now asserts
+stable copy ("documentation examples", `css: p`).
+
 ## Architecture on this branch
 
 ```

@@ -3,7 +3,13 @@
  * No Marionette involved; pages keep navigator.webdriver === false.
  * MV3 with persistent background scripts (Firefox), so the socket stays open.
  */
-const WS_URL = "ws://127.0.0.1:8765";
+// Baked at image build time from WS_PORT (default 8765): sed replaces
+// __WS_PORT__ so parallel stacks (dev + test + live) each get their own
+// extension↔host channel without code forks.
+const WS_URL = "ws://127.0.0.1:__WS_PORT__";
+// Unique per background-page lifetime: distinguishes page restarts
+// (new ID) from socket reconnects (same ID) in container logs.
+const PAGE_ID = Math.random().toString(36).slice(2, 8);
 let ws = null;
 // Fast initial retry: bridge-spawned hosts live only ~15-20s per call,
 // so a 10s backoff cycle could keep missing them. Cap stays 10s.
@@ -31,6 +37,19 @@ async function handleCall(msg) {
 
 function send(obj) {
   if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
+}
+
+/**
+ * MV2 equivalent of scripting.executeScript, normalized to MV3-style
+ * [{result}] so all callers stay unchanged. func must be pure
+ * (serialized via toString); args must be JSON-safe.
+ */
+async function execScript(tabId, func, args) {
+  const res = await browser.tabs.executeScript(Number(tabId), {
+    code: `(${func.toString()})(...${JSON.stringify(args || [])})`,
+    runAt: "document_idle",
+  });
+  return (res || []).map((r) => ({ result: r }));
 }
 
 async function allTabs() {
@@ -116,10 +135,7 @@ async function dispatch(method, p) {
       const tab = await needTab(p);
       let readyState = "unknown";
       try {
-        const r = await browser.scripting.executeScript({
-          target: { tabId: Number(tab.id) },
-          func: () => document.readyState,
-        });
+        const r = await execScript(Number(tab.id), () => document.readyState);
         if (r && r[0]) readyState = String(r[0].result);
       } catch (_) { /* about:/restricted pages: no scripting */ }
       return { url: tab.url, title: tab.title, readyState, tabId: tab.id };
@@ -129,14 +145,11 @@ async function dispatch(method, p) {
       const limit = Math.min(Math.max(p.maxChars || 12000, 100), 50000);
       let raw = "";
       try {
-        const r = await browser.scripting.executeScript({
-          target: { tabId: Number(tab.id) },
-          func: () => {
+        const r = await execScript(Number(tab.id), () => {
             const b = document.body;
             if (!b) return document.title || "";
             return ((b.innerText || b.textContent) || "").trim();
-          },
-        });
+          });
         if (r && r[0]) raw = String(r[0].result || "");
       } catch (_) { /* restricted page */ }
       return {
@@ -151,10 +164,7 @@ async function dispatch(method, p) {
       let nodes = [];
       let hitLimit = false;
       try {
-        const r = await browser.scripting.executeScript({
-          target: { tabId: Number(tab.id) },
-          args: [limit],
-          func: (maxNodes) => {
+        const r = await execScript(Number(tab.id),  (maxNodes) => {
             const els = Array.from(document.querySelectorAll("a,button,input,select,textarea,[role],[tabindex],h1,h2,h3"));
             const out = [];
             const seen = new Set();
@@ -187,8 +197,7 @@ async function dispatch(method, p) {
               } catch (e) { /* skip dying node */ }
             }
             return { nodes: out, hitLimit: els.length > maxNodes };
-          },
-        });
+          }, [limit]);
         if (r && r[0] && r[0].result) {
           nodes = r[0].result.nodes || [];
           hitLimit = !!r[0].result.hitLimit;
@@ -201,10 +210,7 @@ async function dispatch(method, p) {
       // Synthetic-only world (F0 verdict): no trusted refs possible here.
       const tab = await needTab(p);
       const uidBase = uidSeq;
-      const r = await browser.scripting.executeScript({
-        target: { tabId: Number(tab.id) },
-        args: [{ strategy: p.strategy, selector: p.selector, max: Math.min(p.max || 20, 50), visibleOnly: !!p.visibleOnly, snapId: String(p.snapId || "0"), uidBase }],
-        func: (opts) => {
+      const r = await execScript(Number(tab.id),  (opts) => {
           const by = (strategy, sel, root) => {
             const doc = root || document;
             switch (strategy) {
@@ -256,18 +262,14 @@ async function dispatch(method, p) {
             } catch (e) { /* skip dying node */ }
           }
           return { count: found.length, elements: out };
-        },
-      });
+        }, [{ strategy: p.strategy, selector: p.selector, max: Math.min(p.max || 20, 50), visibleOnly: !!p.visibleOnly, snapId: String(p.snapId || "0"), uidBase }]);
       const payload = (r && r[0] && r[0].result) || { count: 0, elements: [] };
       uidSeq += (payload.elements || []).length;
       return { snapshotId: Number(p.snapId || 0), ...payload };
     }
     case "dom.act": {
       const tab = await needTab(p);
-      const r = await browser.scripting.executeScript({
-        target: { tabId: Number(tab.id) },
-        args: [{ uid: p.uid, action: p.action, value: p.value || "", key: p.key || "", submit: !!p.submit, clearFirst: !!p.clearFirst }],
-        func: (opts) => {
+      const r = await execScript(Number(tab.id),  (opts) => {
           const el = opts.uid ? document.querySelector(`[data-ffmcp-uid="${opts.uid}"]`) : null;
           const fire = (target, type, init) => target.dispatchEvent(new (type.startsWith("key") ? KeyboardEvent : type.startsWith("mouse") || type === "click" ? MouseEvent : Event)(type, { bubbles: true, cancelable: true, ...(init || {}) }));
           const setNativeValue = (node, v) => {
@@ -326,35 +328,26 @@ async function dispatch(method, p) {
             default:
               throw new Error(`unknown dom.act action '${opts.action}'`);
           }
-        },
-      });
+        }, [{ uid: p.uid, action: p.action, value: p.value || "", key: p.key || "", submit: !!p.submit, clearFirst: !!p.clearFirst }]);
       const res = r && r[0] && r[0].result;
       if (!res || !res.ok) throw new Error(`dom.act failed: ${JSON.stringify(res)}`);
       return { ok: true };
     }
     case "dom.get": {
       const tab = await needTab(p);
-      const r = await browser.scripting.executeScript({
-        target: { tabId: Number(tab.id) },
-        args: [{ uid: p.uid }],
-        func: (opts) => {
+      const r = await execScript(Number(tab.id),  (opts) => {
           const el = document.querySelector(`[data-ffmcp-uid="${opts.uid}"]`);
           if (!el) throw new Error(`stale element '${opts.uid}'`);
           return { value: ("value" in el) ? String(el.value ?? "") : (el.textContent || ""), tag: (el.tagName || "").toLowerCase() };
-        },
-      });
+        }, [{ uid: p.uid }]);
       return (r && r[0] && r[0].result) || { value: "" };
     }
     case "page.scroll": {
       const tab = await needTab(p);
-      await browser.scripting.executeScript({
-        target: { tabId: Number(tab.id) },
-        args: [{ x: p.x || 0, y: p.y || 0, dy: p.dy || 0 }],
-        func: (opts) => {
+      await execScript(Number(tab.id),  (opts) => {
           if (opts.dy) window.scrollBy(0, opts.dy);
           else window.scrollTo(opts.x, opts.y);
-        },
-      });
+        }, [{ x: p.x || 0, y: p.y || 0, dy: p.dy || 0 }]);
       return { ok: true };
     }
     case "wait.nav": {
@@ -366,7 +359,7 @@ async function dispatch(method, p) {
         if (!t) return null;
         if (p.urlContains && !(t.url || "").includes(p.urlContains)) return null;
         try {
-          const r = await browser.scripting.executeScript({ target: { tabId: Number(t.id) }, func: () => document.readyState });
+          const r = await execScript(Number(t.id),  () => document.readyState);
           if (r && r[0] && String(r[0].result) === "complete") return { url: t.url, title: t.title };
         } catch (_) {
           // Restricted page: treat tab metadata as the signal.
@@ -404,10 +397,7 @@ async function dispatch(method, p) {
       const deadline = Date.now() + timeout;
       const tab = await needTab(p);
       for (;;) {
-        const r = await browser.scripting.executeScript({
-          target: { tabId: Number(tab.id) },
-          args: [{ strategy: p.strategy, selector: p.selector }],
-          func: (opts) => {
+        const r = await execScript(Number(tab.id),  (opts) => {
             let els = [];
             try {
               if (opts.strategy === "xpath") {
@@ -427,8 +417,7 @@ async function dispatch(method, p) {
               } catch (_) { return false; }
             });
             return { total: els.length, visible: vis.length };
-          },
-        }).catch((e) => [{ result: { error: String(e.message || e) } }]);
+          }, [{ strategy: p.strategy, selector: p.selector }]).catch((e) => [{ result: { error: String(e.message || e) } }]);
         const payload = (r && r[0] && r[0].result) || {};
         if (payload.error) throw new Error(`wait_for_element failed: ${payload.error}`);
         if (payload.visible > 0) {
@@ -444,15 +433,11 @@ async function dispatch(method, p) {
       const sel = p.selector || "body";
       const fp = async () => {
         try {
-          const r = await browser.scripting.executeScript({
-            target: { tabId: Number((await needTab(p)).id) },
-            args: [sel],
-            func: (s) => {
+          const r = await execScript(Number((await needTab(p)).id),  (s) => {
               const el = document.querySelector(s);
               if (!el) return "missing";
               return String(el.innerHTML.length) + ":" + String(el.innerHTML.slice(0, 512));
-            },
-          });
+            }, [sel]);
           return (r && r[0]) ? String(r[0].result) : "unavailable";
         } catch (_) {
           return "unavailable";
@@ -497,10 +482,7 @@ async function dispatch(method, p) {
       // Acceptance assertion: prove the page does NOT see automation mode.
       const tab = await needTab(p);
       try {
-        const r = await browser.scripting.executeScript({
-          target: { tabId: Number(tab.id) },
-          func: () => ({ webdriver: navigator.webdriver, userAgent: navigator.userAgent }),
-        });
+        const r = await execScript(Number(tab.id),  () => ({ webdriver: navigator.webdriver, userAgent: navigator.userAgent }),);
         return { url: tab.url, ...(r && r[0] ? r[0].result : { webdriver: "unknown" }) };
       } catch (_) {
         return { url: tab.url, webdriver: "unknown (restricted page)" };
@@ -565,33 +547,63 @@ try {
   console.error("[ffmcp-native] keepalive alarm failed:", err);
 }
 
+let dialInFlight = false;
+
 function ensureOpen() {
+  if (dialInFlight) return; // single-flight: alarms/onclose/startup must never double-dial
   if (ws && (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING)) return;
   connect();
 }
 
 function connect() {
-  ws = new WebSocket(WS_URL);
+  if (dialInFlight) return;
+  dialInFlight = true;
+  const mine = new WebSocket(WS_URL);
+  ws = mine;
   ws.onopen = () => {
-    log("connected to host", WS_URL);
+    dialInFlight = false;
+    log(`[${PAGE_ID}] connected to host`, WS_URL);
     retryMs = RETRY_BASE_MS;
   };
   ws.onmessage = (ev) => {
+    if (typeof ev.data === "string" && ev.data.startsWith("hb:")) {
+      // RAW echo (NOT via send(), which JSON-stringifies: quoted "hb:N"
+      // used to crash the host's json.loads(...).get() and kill the socket
+      // every 25s — the infamous flap cycle).
+      try {
+        if (ws.readyState === WebSocket.OPEN) ws.send(ev.data);
+      } catch (_) { /* socket dying anyway; backoff redials */ }
+      return;
+    }
     let msg;
     try {
       msg = JSON.parse(ev.data);
     } catch {
       return;
     }
+    // Server-side refusal (id 0): another page holds the session (e.g. a
+    // previous background lifetime whose socket never closed server-side).
+    // Back off hard instead of hot-looping redials against the holder.
+    if (msg && msg.id === 0 && msg.ok === false) {
+      log(`[${PAGE_ID}] session held elsewhere, backing off:`, msg.error);
+      retryMs = RETRY_MAX_MS;
+      return;
+    }
     if (msg && (msg.id !== undefined) && msg.method) handleCall(msg);
   };
-  ws.onclose = () => {
-    log(`host socket closed, retry in ${retryMs}ms`);
-    setTimeout(connect, retryMs);
+  ws.onclose = (ev) => {
+    dialInFlight = false;
+    if (ws === mine) ws = null;
+    // Jittered backoff: parallel dialers from alarms+onclose used to
+    // lockstep into pileups (host rejects all but one, losers redial).
+    const wait = retryMs + Math.floor(Math.random() * 500);
+    log(`[${PAGE_ID}] host socket closed (code=${ev && ev.code} reason=${(ev && ev.reason) || "none"}), retry in ${wait}ms`);
+    setTimeout(connect, wait);
     retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
   };
   ws.onerror = () => {
-    try { ws.close(); } catch (_) { /* reconnect via onclose */ }
+    // No explicit close(): the close event follows on its own and drives
+    // exactly one reconnect. Explicit close() here double-triggered paths.
   };
 }
 

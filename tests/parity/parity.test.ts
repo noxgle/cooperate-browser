@@ -62,7 +62,7 @@ describe.each(backends.map((b): [BackendName] => [b]))("parity [%s]", (name) => 
       expect(info.title.length).toBeGreaterThan(0);
       expect(typeof info.readyState).toBe("string");
       const text = await backend.getVisibleText(2000);
-      expect(text.text).toContain("Example Domain");
+      expect(text.text).toContain("documentation examples");
       expect(text.truncated).toBe(false);
       const snap = await backend.getAccessibilitySnapshot();
       expect(snap.mode).toBe("dom-aria-adapter");
@@ -104,7 +104,7 @@ describe.each(backends.map((b): [BackendName] => [b]))("parity [%s]", (name) => 
       const opened = await backend.openTab("https://example.com/");
       const nav = await backend.waitForNavigation({ timeoutMs: 10000 });
       expect(nav.url).toContain("example.com");
-      const el = await backend.waitForElementVisible("css", "h1", 8000);
+      const el = await backend.waitForElementVisible("css", "p", 8000);
       expect(el.uid).toMatch(/^e\d+-\d+$/);
       const shot = await backend.takeScreenshot();
       expect(shot.mimeType).toBe("image/png");
