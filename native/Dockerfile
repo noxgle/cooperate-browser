@@ -34,13 +34,13 @@ COPY docker/entrypoint.sh /opt/ffmcp/entrypoint.sh
 COPY docker/user.js /opt/ffmcp/profile-template/user.js
 RUN python3 -c "import zipfile,os; z=zipfile.ZipFile('/opt/ffmcp/extension.xpi','w',zipfile.ZIP_DEFLATED); [z.write(os.path.join(r,f),os.path.relpath(os.path.join(r,f),'/opt/ffmcp/extension')) for r,_,fs in os.walk('/opt/ffmcp/extension') for f in fs]"
 RUN chmod +x /opt/ffmcp/entrypoint.sh \
- && mkdir -p /home/ubuntu/profile && chown -R ubuntu:ubuntu /home/ubuntu /opt/ffmcp
+ && mkdir -p /home/ubuntu/esr-shared && chown -R ubuntu:ubuntu /home/ubuntu /opt/ffmcp
 
 # Dev: bind-mount ./native over /opt/ffmcp-src? No — image is the artifact.
 # For live iteration use the host-native path instead (native/README.md).
 USER ubuntu
 ENV HOME=/home/ubuntu MOZ_NO_REMOTE=1 \
-    FF_PROFILE_DIR=/home/ubuntu/profile \
+    FF_PROFILE_DIR=/home/ubuntu/esr-shared \
     FF_NATIVE_WS_PORT=8765 FF_NATIVE_TCP_PORT=8767
-VOLUME /home/ubuntu/profile
+VOLUME /home/ubuntu/esr-shared
 ENTRYPOINT ["/opt/ffmcp/entrypoint.sh"]

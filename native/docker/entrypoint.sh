@@ -3,7 +3,7 @@
 # Forwards SIGTERM to both; container lifetime = firefox lifetime.
 set -euo pipefail
 
-PROFILE_DIR="${FF_PROFILE_DIR:-/home/ff/profile}"
+PROFILE_DIR="${FF_PROFILE_DIR:-/home/ubuntu/esr-shared}"
 mkdir -p "$PROFILE_DIR"
 # Seed prefs on first boot only (never overwrite an existing profile).
 if [[ ! -f "$PROFILE_DIR/user.js" ]]; then

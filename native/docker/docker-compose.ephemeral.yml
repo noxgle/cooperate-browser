@@ -7,4 +7,4 @@ services:
   ffstack:
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:ro
-      - /home/ubuntu/profile
+      - /home/ubuntu/esr-shared

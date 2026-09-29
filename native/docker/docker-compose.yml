@@ -18,10 +18,10 @@ services:
     network_mode: host
     environment:
       DISPLAY: ${DISPLAY:-:0}
-      FF_PROFILE_DIR: /home/ubuntu/profile
+      FF_PROFILE_DIR: /home/ubuntu/esr-shared
     volumes:
       - /tmp/.X11-unix:/tmp/.X11-unix:ro
-      - ffprofile:/home/ubuntu/profile
+      - ffprofile:/home/ubuntu/esr-shared
     shm_size: 2g
     stdin_open: true
     tty: true
