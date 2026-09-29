@@ -1,0 +1,10 @@
+# Ephemeral override: anonymous (throwaway) profile instead of the named volume.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.ephemeral.yml up
+# Stopping + removing the container wipes the profile. Default (without this
+# file) keeps the persistent `ffprofile` named volume.
+services:
+  ffstack:
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - /home/ubuntu/profile

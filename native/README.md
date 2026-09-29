@@ -1,5 +1,23 @@
 # Native backend: extension + Python host (F1 done, F2–F5 next)
 
+## Docker (Linux): browser + host in one container
+
+Reproducible test/dev environment (NOT a daily-driver replacement — the
+profile lives in a volume, separate from your main browser):
+
+```bash
+# persistent profile (default):
+docker compose -f native/docker/docker-compose.yml up -d
+# throwaway profile (reset on down):
+docker compose -f native/docker/docker-compose.yml -f native/docker/docker-compose.ephemeral.yml up -d
+```
+
+- Image `ffstack:local`: pinned ESR + baked extension (policies force-install) + host; GUI on host `:0`, `--network host` so `127.0.0.1:8765/8767` just works, `shm_size: 2g`.
+- Agent bridge stays ON THE HOST (spawned by `one`), talks over loopback.
+- Verify: window appears → `node scripts/check-native.mjs` (tabs>0) → `page.probe` (`webdriver=false`).
+- Down: `docker compose -f native/docker/docker-compose.yml down` (named volume survives; `down -v` wipes it).
+- Lessons: Dockerfile COPY cannot escape build context (kept `native/`); Ubuntu 24.04 already owns UID 1000 (use `ubuntu` user); buildx resolves `dockerfile:` against context dir.
+
 Chain (no `--marionette`, no geckodriver, no Selenium):
 
 ```

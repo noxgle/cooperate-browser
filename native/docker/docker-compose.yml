@@ -1,0 +1,31 @@
+# ffstack: Firefox ESR + native MCP host, one container, host network.
+# GUI goes to the host X server; the agent bridge stays ON THE HOST
+# (spawned by `one`) and talks over 127.0.0.1:8765/8767 — no port
+# publishing needed with network_mode: host.
+# Default: PERSISTENT named volume. Ephemeral: add -f docker-compose.ephemeral.yml
+services:
+  ffstack:
+    # Context is native/ (extension + host + docker files). Run compose
+    # from anywhere; paths below are relative to this compose file's dir
+    # only via $COMPOSE_DIR — so we keep them context-relative instead.
+    build:
+      context: ..
+      dockerfile: Dockerfile
+      args:
+        ESR_VER: ${ESR_VER:-140.16.0}
+    image: ffstack:local
+    container_name: ffstack
+    network_mode: host
+    environment:
+      DISPLAY: ${DISPLAY:-:0}
+      FF_PROFILE_DIR: /home/ubuntu/profile
+    volumes:
+      - /tmp/.X11-unix:/tmp/.X11-unix:ro
+      - ffprofile:/home/ubuntu/profile
+    shm_size: 2g
+    stdin_open: true
+    tty: true
+
+volumes:
+  ffprofile:
+    name: ffprofile

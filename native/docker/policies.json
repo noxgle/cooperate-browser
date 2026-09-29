@@ -1,0 +1,10 @@
+{
+  "policies": {
+    "ExtensionSettings": {
+      "ffmcp-native@cooperate-browser.local": {
+        "installation_mode": "force_installed",
+        "install_url": "file:///opt/ffmcp/extension.xpi"
+      }
+    }
+  }
+}
