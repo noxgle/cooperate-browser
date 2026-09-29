@@ -16,6 +16,12 @@ docker compose -f native/docker/docker-compose.yml -f native/docker/docker-compo
 - Agent bridge stays ON THE HOST (spawned by `one`), talks over loopback.
 - Verify: window appears → `node scripts/check-native.mjs` (tabs>0) → `page.probe` (`webdriver=false`).
 - Down: `docker compose -f native/docker/docker-compose.yml down` (named volume survives; `down -v` wipes it).
+- Headless (no X, CI-friendly): add `-f native/docker/docker-compose.headless.yml`
+  (sets `FF_HEADLESS=1` in the entrypoint; screenshots render offscreen).
+  Verified: open/navigate/read/`webdriver=false`/JPEG saveTo.
+- Alternate ports (parallel stacks): build with `--build-arg WS_PORT=8766 --build-arg TCP_PORT=8768`
+  and mirror them into bridge env (`FF_NATIVE_WS_PORT`, `FF_NATIVE_TCP_PORT`);
+  extension bakes the ws port at build time (`__WS_PORT__` placeholder).
 - Screenshots out: container `/tmp` is its own namespace, invisible from the host. Both compose files mount `./shots` at `/shots` (same path both sides) — agents: `saveTo: "/shots/x.jpg"`, then read via host file tools.
 - Lessons: Dockerfile COPY cannot escape build context (kept `native/`); Ubuntu 24.04 already owns UID 1000 (use `ubuntu` user); buildx resolves `dockerfile:` against context dir.
 
