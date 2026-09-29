@@ -41,6 +41,7 @@ class Host:
     def __init__(self) -> None:
         self.ext_ws = None
         self.ext_ready = asyncio.Event()
+        self.ext_last_activity = 0.0
         self.seq = 0
         self.pending: dict[int, asyncio.Future] = {}
         self.loop = asyncio.get_event_loop()
@@ -48,27 +49,84 @@ class Host:
 
     # ---- extension side (ws server) ----
     async def on_extension(self, ws):
+        # Newest-wins with idle guard: background pages get recreated by
+        # Firefox (observed: new page every ~60s in containers), while the
+        # dead page's socket can stay half-open server-side. A fresh dial
+        # takes over ONLY if the current socket has been silent; an active
+        # session is never stolen.
         if self.ext_ws is not None:
-            await ws.send(json.dumps({"id": 0, "ok": False, "error": "another extension connection already holds the session"}))
-            await ws.close()
-            return
+            idle_for = 0.0
+            try:
+                idle_for = self.loop.time() - self.ext_last_activity
+            except Exception:
+                idle_for = 0.0
+            if idle_for < 15:
+                await ws.send(json.dumps({"id": 0, "ok": False, "error": "another extension connection already holds the session"}))
+                await ws.close()
+                return
+            print(f"[ffmcp-host] taking over from silent socket (idle {idle_for:.0f}s)", file=sys.stderr)
+            try:
+                await self.ext_ws.close()
+            except Exception:
+                pass
+            self.ext_ws = None
         self.ext_ws = ws
+        self.ext_last_activity = self.loop.time()
         self.ext_ready.set()
         print("[ffmcp-host] extension connected", file=sys.stderr)
+        hb = asyncio.create_task(self._heartbeat(ws))
         try:
             async for raw in ws:
+                self.ext_last_activity = self.loop.time()
+                if isinstance(raw, bytes):
+                    continue
+                if isinstance(raw, str) and raw.startswith("hb:"):
+                    continue  # heartbeat reply from extension
                 try:
                     msg = json.loads(raw)
                 except json.JSONDecodeError:
                     continue
-                fut = self.pending.pop(msg.get("id"), None)
+                # Never trust the wire: a non-object (e.g. a bare JSON
+                # string from a buggy peer) must not crash this handler —
+                # that crash killed the socket every heartbeat cycle.
+                if not isinstance(msg, dict):
+                    print(f"[ffmcp-host] dropping non-object frame: {str(raw)[:80]}", file=sys.stderr)
+                    continue
+                mid = msg.get("id")
+                fut = self.pending.pop(mid, None) if isinstance(mid, int) else None
                 if fut is not None and not fut.done():
                     fut.set_result(msg)
         finally:
+            hb.cancel()
             if self.ext_ws is ws:
                 self.ext_ws = None
                 self.ext_ready.clear()
-            print("[ffmcp-host] extension disconnected", file=sys.stderr)
+            try:
+                code = ws.close_code
+            except Exception:
+                code = "?"
+            print(f"[ffmcp-host] extension disconnected (code={code})", file=sys.stderr)
+
+    async def _heartbeat(self, ws):
+        # Application-level heartbeat (NOT websocket ping frames: background
+        # pages under lifecycle pressure may miss protocol pings while still
+        # running JS — data-channel heartbeat distinguishes dead peers from
+        # throttled ones without killing the socket).
+        n = 0
+        # FF_HB_INTERVAL env exists for flap forensics (default 25s).
+        interval = float(os.environ.get("FF_HB_INTERVAL", "25"))
+        try:
+            while True:
+                await asyncio.sleep(interval)
+                if self.ext_ws is not ws:
+                    return
+                n += 1
+                try:
+                    await asyncio.wait_for(ws.send(f"hb:{n}"), timeout=10)
+                except Exception:
+                    return
+        except asyncio.CancelledError:
+            pass
 
     # ---- bridge side (NDJSON stdio) ----
     # asyncio caps one NDJSON line at 64KB by default — base64 screenshots
@@ -335,7 +393,15 @@ async def main():
     standalone = "--standalone" in sys.argv
     host = Host()
     try:
-        server = await websockets.serve(host.on_extension, "127.0.0.1", WS_PORT, max_size=Host.LINE_LIMIT)
+        server = await websockets.serve(
+            host.on_extension, "127.0.0.1", WS_PORT,
+            max_size=Host.LINE_LIMIT,
+            # No protocol ping timeouts: background pages under lifecycle
+            # pressure may miss pings while alive; the app heartbeat above
+            # is the liveness signal, and it never kills the socket.
+            ping_interval=None,
+            ping_timeout=None,
+        )
     except OSError:
         # Single-host model: the extension talks to exactly one host.
         # No traceback — print who holds the port so the operator can decide.

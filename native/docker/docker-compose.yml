@@ -5,12 +5,10 @@
 # Default: PERSISTENT named volume. Ephemeral: add -f docker-compose.ephemeral.yml
 services:
   ffstack:
-    # Context is native/ (extension + host + docker files). Run compose
-    # from anywhere; paths below are relative to this compose file's dir
-    # only via $COMPOSE_DIR — so we keep them context-relative instead.
+    # Context is the REPO ROOT (bridge sources live outside native/).
     build:
-      context: ..
-      dockerfile: Dockerfile
+      context: ../..
+      dockerfile: native/Dockerfile
       args:
         ESR_VER: ${ESR_VER:-140.16.0}
     image: ffstack:local
