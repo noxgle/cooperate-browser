@@ -50,17 +50,9 @@ export class NativeBackend implements Backend {
     // launch_browser can recover a wrong/absent landscape. Enforcement
     // happens per data op in requireProfile().
     await this.refreshInstances();
-    // Auto-open ESR: the scan only lists Firefox-ESR (plain Release is
-    // invisible by design). Zero ESR -> open it ourselves (GUI unless
-    // headless), whether or not Release runs. Opt-out: FF_AUTO_LAUNCH=0.
-    if (this.instances.length === 0 && getConfig().autoLaunch) {
-      try {
-        await this.launchBrowser();
-        await this.refreshInstances();
-      } catch {
-        /* launch failure surfaces via status()/first data op, not here */
-      }
-    }
+    // NOTE: no auto-launch here — connect/status must stay side-effect
+    // free (starting the MCP client must NOT pop a browser window).
+    // Auto-open happens lazily in requireProfile() on first data op.
   }
 
   /** Re-read the process landscape (cheap; keeps ambiguity/profile fresh). */
@@ -88,6 +80,19 @@ export class NativeBackend implements Backend {
    */
   private async requireProfile(op: string): Promise<void> {
     await this.refreshInstances();
+    // Lazy auto-open ESR on first data op (not at connect, so booting the
+    // MCP client never spawns a window). The scan lists ESR only; zero
+    // matches with a trustworthy scan (noBrowser) -> open ESR ourselves,
+    // GUI unless headless. Blind scans never trigger it (no duplicates).
+    // Opt-out: FF_AUTO_LAUNCH=0.
+    if (this.instances.length === 0 && this.noBrowser && getConfig().autoLaunch) {
+      try {
+        await this.launchBrowser();
+        await this.refreshInstances();
+      } catch {
+        /* launch failure surfaces via status()/this op's error, not here */
+      }
+    }
     const expected = getConfig().profile;
     if (this.instances.length > 0 && !this.instances.some((i) => NativeBackend.profileMatches(i.profile, expected))) {
       const running = this.instances.map((i) => `${i.profile} (pid ${i.pid})`).join(", ");

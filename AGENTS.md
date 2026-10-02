@@ -108,7 +108,7 @@ FF_BACKEND=native npm run start
 ## Agent operating rules
 
 1. **Never use the main browser profile.** Always use a dedicated test profile (e.g. `esr-shared`).
-2. **ESR-only session.** The bridge sees only `firefox-esr` — plain Release Firefox is invisible (scan, focus, auto-launch all ignore it). When no ESR runs, the bridge auto-opens it (`FF_AUTO_LAUNCH=0` disables).
+2. **ESR-only session.** The bridge sees only `firefox-esr` — plain Release Firefox is invisible (scan, focus, auto-launch all ignore it). When no ESR runs, the bridge auto-opens it on first use, never at client boot (`FF_AUTO_LAUNCH=0` disables).
 3. **One instance at a time.** A second running Firefox blocks agent writes. Read-only access may still work. Check `browser_status` for `instanceAmbiguous`.
 3. **UIDs are ephemeral.** Element UIDs expire after navigation/DOM change — always re-run `find_elements` after navigating.
 4. **No secrets in logs.** The bridge writes to `SESSION_LOG_PATH`; never pass credentials through it.
