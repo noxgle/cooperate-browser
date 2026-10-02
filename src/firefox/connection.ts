@@ -5,6 +5,8 @@ import { loadConfig, type BridgeConfig } from "../config.js";
 export interface FirefoxInstanceInfo {
   pid: number;
   profile: string;
+  /** Resolved install label (firefox-esr). Plain Release never appears. */
+  binary?: string;
 }
 
 export interface ConnectionStatus {

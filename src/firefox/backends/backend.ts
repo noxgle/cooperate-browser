@@ -95,5 +95,8 @@ export interface Backend {
   // profile already runs instead of spawning duplicates. No flags, no
   // automation mode. There is intentionally no shutdown_browser: closing
   // the user's browser from the agent is out of scope.
-  launchBrowser(profile?: string): Promise<{ pid: number; profile: string; profileDir: string; attached?: boolean }>;
+  launchBrowser(
+    profile?: string,
+    opts?: { headless?: boolean },
+  ): Promise<{ pid: number; profile: string; profileDir: string; attached?: boolean; headless?: boolean }>;
 }

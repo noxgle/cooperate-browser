@@ -29,7 +29,7 @@ export class NativeBackend implements Backend {
   // UIDs are single-snapshot; navigation/tab ops invalidate them.
   private snapshotGen = 1;
   // Firefox processes seen by the host at connect time (multi-instance guard).
-  private instances: Array<{ pid: number; profile: string }> = [];
+  private instances: Array<{ pid: number; profile: string; binary?: string }> = [];
   private procBlind = false;
   private noBrowser = false;
 
@@ -50,6 +50,17 @@ export class NativeBackend implements Backend {
     // launch_browser can recover a wrong/absent landscape. Enforcement
     // happens per data op in requireProfile().
     await this.refreshInstances();
+    // Auto-open ESR: the scan only lists Firefox-ESR (plain Release is
+    // invisible by design). Zero ESR -> open it ourselves (GUI unless
+    // headless), whether or not Release runs. Opt-out: FF_AUTO_LAUNCH=0.
+    if (this.instances.length === 0 && getConfig().autoLaunch) {
+      try {
+        await this.launchBrowser();
+        await this.refreshInstances();
+      } catch {
+        /* launch failure surfaces via status()/first data op, not here */
+      }
+    }
   }
 
   /** Re-read the process landscape (cheap; keeps ambiguity/profile fresh). */
@@ -109,7 +120,9 @@ export class NativeBackend implements Backend {
           : unknown
             ? "attached to native host (process scan blind — single instance NOT verifiable, confirm visually)"
             : this.noBrowser
-              ? "attached to native host, but NO Firefox process is visible — start it (plain firefox, test profile), then reconnect"
+              ? getConfig().autoLaunch
+                ? "attached to native host, but NO Firefox-ESR is visible and auto-launch failed — start firefox-esr on the test profile, then reconnect"
+                : "attached to native host, but NO Firefox-ESR is visible (plain Release is ignored by design) — start firefox-esr or call launch_browser, then reconnect"
               : "attached to native host",
       firefoxInstances: this.instances,
       instanceAmbiguous: ambiguous || undefined,
@@ -349,7 +362,10 @@ export class NativeBackend implements Backend {
     return this.need().call("page.probe", {});
   }
 
-  async launchBrowser(profile?: string): Promise<{ pid: number; profile: string; profileDir: string; attached?: boolean }> {
+  async launchBrowser(
+    profile?: string,
+    opts?: { headless?: boolean },
+  ): Promise<{ pid: number; profile: string; profileDir: string; attached?: boolean; headless?: boolean }> {
     const { spawn } = await import("node:child_process");
     const { existsSync, mkdirSync } = await import("node:fs");
     const { dirname, join } = await import("node:path");
@@ -458,10 +474,15 @@ export class NativeBackend implements Backend {
       if (err instanceof Error && err.message.startsWith("launch_browser refused:")) throw err;
       // Missing ini (fresh profile) or unreadable version: proceed, Firefox decides.
     }
-    const child = spawn(bin, ["--no-remote", "--profile", profileDir, "about:blank"], {
+    // Headless toggle: tool arg wins, else FF_HEADLESS env (config).
+    // GUI is the default — headless only on explicit ask.
+    const headless = opts?.headless ?? getConfig().headless;
+    const ffArgs = ["--no-remote", "--profile", profileDir, "about:blank"];
+    if (headless) ffArgs.push("--headless");
+    const child = spawn(bin, ffArgs, {
       detached: true,
       stdio: "ignore",
-      env: { ...process.env, MOZ_NO_REMOTE: "1" },
+      env: { ...process.env, MOZ_NO_REMOTE: "1", ...(headless ? { MOZ_HEADLESS: "1" } : {}) },
     });
     child.unref();
     const pid = child.pid;
@@ -493,7 +514,7 @@ export class NativeBackend implements Backend {
       );
     }
     await this.focusWindow();
-    return { pid, profile: name, profileDir };
+    return { pid, profile: name, profileDir, headless };
   }
 
   // --- F5: waits + screenshot + downloads ---

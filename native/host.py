@@ -292,8 +292,55 @@ def visible_pid_count():
         return 0
 
 
+def _proc_binary(pid):
+    """Install paths for a pid: (exe_path, argv0). Either may be None.
+    NOTE: /proc/pid/exe resolves to firefox-bin for BOTH Release and ESR
+    (the launcher execs into it) — exe alone NEVER distinguishes them.
+    The install path does: .../firefox-esr/... vs .../firefox/..."""
+    exe, argv0 = None, None
+    try:
+        exe = os.readlink(f"/proc/{pid}/exe")
+    except (FileNotFoundError, PermissionError, OSError):
+        pass
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            argv0 = f.read().decode("utf-8", "replace").split("\x00")[0] or None
+    except (FileNotFoundError, PermissionError):
+        pass
+    return exe, argv0
+
+
+def is_esr_binary(exe, argv0):
+    """True when the install path marks ESR (.../firefox-esr/...),
+    False for plain Release (.../firefox/...). Unknown -> None (fail-open:
+    kept visible with binary 'unknown' instead of blinding the bridge)."""
+    for p in (exe, argv0):
+        if not p:
+            continue
+        pl = p.lower()
+        if "esr" in pl:
+            return True
+        if "firefox" in pl:
+            return False
+    return None
+
+
+def _display_binary(exe, argv0):
+    """Human label: argv[0] basename (firefox-esr / firefox), else exe."""
+    for p in (argv0, exe):
+        if p and "/" in p or (p and p not in ("", "unknown")):
+            base = p.split("/")[-1]
+            if base:
+                return base
+    return "unknown"
+
+
 def list_firefox_instances():
-    """Best-effort scan of running Firefox processes (pid + profile).
+    """Best-effort scan of running Firefox ESR processes (pid + profile).
+
+    Plain Release Firefox is INVISIBLE here by design: the bridge only
+    shares the ESR session (FF_REQUIRE policy lives in the scan, not in
+    per-op refusal). Each record carries the resolved binary name.
 
     Lets the operator see WHICH Firefox the extension socket may belong to
     when several instances run (lesson: silent writes to a hidden window).
@@ -308,8 +355,13 @@ def list_firefox_instances():
                     raw = f.read().decode("utf-8", "replace")
             except (FileNotFoundError, PermissionError):
                 continue
-            if "firefox" not in raw.split("\x00")[0].split("/")[-1]:
+            if "firefox" not in raw.split("\x00")[0].split("/")[-1].lower():
                 continue
+            exe, argv0 = _proc_binary(pid)
+            esr = is_esr_binary(exe, argv0)
+            if esr is False:
+                continue  # plain Release: invisible to the bridge
+            binary = _display_binary(exe, argv0)
             args = raw.split("\x00")
             # Skip child roles (contentproc, rdd, gpu, ...): only main
             # instances own a profile and can host the serving window.
@@ -334,14 +386,15 @@ def list_firefox_instances():
                     ppid = int(f.read().split()[3])
             except (FileNotFoundError, PermissionError, ValueError, IndexError):
                 ppid = 0
-            out.append({"pid": int(pid), "profile": profile, "ppid": ppid})
+            out.append({"pid": int(pid), "profile": profile, "ppid": ppid,
+                        "binary": binary})
     except Exception:
         return []
     # Drop launcher stubs: a collected pid that is the parent of another
     # collected firefox main is a stub, not a browsing instance.
     parents = {e["ppid"] for e in out}
     out = [e for e in out if e["pid"] not in parents]
-    return [{"pid": e["pid"], "profile": e["profile"]} for e in out]
+    return [{"pid": e["pid"], "profile": e["profile"], "binary": e["binary"]} for e in out]
 
 
 def focus_firefox_window(pid=None):
@@ -381,13 +434,26 @@ def focus_firefox_window(pid=None):
                 return {"window": wid, "pid": wanted}
         raise RuntimeError(f"no visible window owned by firefox pid {wanted}")
 
-    # No pid: only unambiguous when a single Firefox window exists.
-    wins = [ln.split(None, 3)[0] for ln in (run("wmctrl", "-l").stdout or "").splitlines()
-            if "firefox" in ln.lower() or "mozilla" in ln.lower()]
+    # No pid: only unambiguous when a single ESR-owned window exists.
+    # Release windows are invisible (wmctrl -lp pid cross-checked against
+    # the ESR-only scan above) — never focused, never counted.
+    esr_pids = {e["pid"] for e in list_firefox_instances()}
+    wins = []
+    for ln in (run("wmctrl", "-lp").stdout or "").splitlines():
+        parts = ln.split(None, 4)
+        if len(parts) < 4:
+            continue
+        wid, _desk, wpid = parts[0], parts[1], parts[2]
+        try:
+            owner = int(wpid)
+        except ValueError:
+            continue
+        if owner in esr_pids:
+            wins.append((wid, owner))
     if len(wins) == 1:
-        run("wmctrl", "-i", "-a", wins[0])
-        return {"window": wins[0], "pid": None}
-    raise RuntimeError(f"cannot focus: {len(wins)} firefox windows, pass explicit pid")
+        run("wmctrl", "-i", "-a", wins[0][0])
+        return {"window": wins[0][0], "pid": wins[0][1]}
+    raise RuntimeError(f"cannot focus: {len(wins)} ESR windows, pass explicit pid")
 
 
 async def main():

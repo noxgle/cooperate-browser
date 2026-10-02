@@ -14,11 +14,14 @@ export function registerBrowserTools(server: McpServer, backend: Backend): void 
 
   server.tool(
     "launch_browser",
-    "Agent-driven start: launch a plain Firefox on a TEST profile (no flags, no automation mode) and wait until the control plane sees it. Refuses main profiles and locked (already running) profiles. There is no shutdown tool — closing the browser is the human's job.",
-    { profile: z.string().optional().describe("Test profile name (default: esr-shared). Created under profiles/ if missing.") },
+    "Agent-driven start: launch Firefox-ESR on a TEST profile (no automation mode) and wait until the control plane sees it. GUI by default; headless:true (or FF_HEADLESS=1) spawns --headless. When no ESR runs, the bridge auto-opens it on connect (FF_AUTO_LAUNCH=0 disables). Plain Release Firefox is ignored, never touched. Refuses main profiles and locked (already running) profiles. There is no shutdown tool — closing the browser is the human's job.",
+    {
+      profile: z.string().optional().describe("Test profile name (default: esr-shared). Created under profiles/ if missing."),
+      headless: z.boolean().optional().describe("Launch with --headless (no window). DEFAULT OMIT (GUI). Pass true ONLY when the human explicitly asked for headless. Overrides FF_HEADLESS env."),
+    },
     async (args) => {
       try {
-        return jsonResult(await backend.launchBrowser(args.profile));
+        return jsonResult(await backend.launchBrowser(args.profile, { headless: args.headless }));
       } catch (err) {
         return errorResult(err instanceof Error ? err.message : String(err));
       }

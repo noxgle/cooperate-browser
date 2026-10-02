@@ -22,6 +22,17 @@ export interface BridgeConfig {
    * FF_AGENT_PROFILE stays as a deprecated fallback for launch default.
    */
   profile: string;
+  /**
+   * FF_HEADLESS=1: launch_browser spawns Firefox-ESR with --headless.
+   * Default GUI.
+   */
+  headless: boolean;
+  /**
+   * FF_AUTO_LAUNCH=0 disables it (default ON). When enabled and the
+   * scan shows zero Firefox-ESR instances, ensureConnected() opens ESR
+   * itself (GUI unless headless). Plain Release is ignored, never opened.
+   */
+  autoLaunch: boolean;
 }
 
 function num(env: string | undefined, fallback: number): number {
@@ -45,5 +56,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
       env.SESSION_LOG_PATH ?? `logs/session-${env.SESSION_ID ?? now}.jsonl`,
     sessionId: env.SESSION_ID ?? `poc-${now}`,
     profile: env.FF_PROFILE ?? env.FF_AGENT_PROFILE ?? "esr-shared",
+    headless: /^(1|true|yes)$/i.test(env.FF_HEADLESS ?? ""),
+    autoLaunch: env.FF_AUTO_LAUNCH === undefined ? true : /^(1|true|yes)$/i.test(env.FF_AUTO_LAUNCH),
   };
 }

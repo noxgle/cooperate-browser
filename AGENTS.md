@@ -84,6 +84,8 @@ FF_BACKEND=native npm run start
 | `FF_NATIVE_PYTHON` | `python3` | Python executable for native backend |
 | `FF_NATIVE_WS_PORT` | `8765` | WebSocket port (extension ↔ host) |
 | `FF_NATIVE_TCP_PORT` | `8767` | TCP bridge port (persistent host) |
+| `FF_HEADLESS` | `0` | `launch_browser` spawns `--headless` (GUI default) |
+| `FF_AUTO_LAUNCH` | `1` | Auto-open firefox-esr when none runs (`0` disables) |
 
 ---
 
@@ -106,7 +108,8 @@ FF_BACKEND=native npm run start
 ## Agent operating rules
 
 1. **Never use the main browser profile.** Always use a dedicated test profile (e.g. `esr-shared`).
-2. **One instance at a time.** A second running Firefox blocks agent writes. Read-only access may still work. Check `browser_status` for `instanceAmbiguous`.
+2. **ESR-only session.** The bridge sees only `firefox-esr` — plain Release Firefox is invisible (scan, focus, auto-launch all ignore it). When no ESR runs, the bridge auto-opens it (`FF_AUTO_LAUNCH=0` disables).
+3. **One instance at a time.** A second running Firefox blocks agent writes. Read-only access may still work. Check `browser_status` for `instanceAmbiguous`.
 3. **UIDs are ephemeral.** Element UIDs expire after navigation/DOM change — always re-run `find_elements` after navigating.
 4. **No secrets in logs.** The bridge writes to `SESSION_LOG_PATH`; never pass credentials through it.
 5. **Native backend limitations:**

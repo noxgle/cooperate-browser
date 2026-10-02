@@ -141,7 +141,7 @@ export class MarionetteBackend implements Backend {
     return aShot();
   }
 
-  launchBrowser(): Promise<{ pid: number; profile: string; profileDir: string; attached?: boolean }> {
+  launchBrowser(): Promise<{ pid: number; profile: string; profileDir: string; attached?: boolean; headless?: boolean }> {
     throw new Error(
       "launch_browser is not supported on the marionette backend: it attaches to an already-running Firefox. " +
         "Start one via scripts/stack.sh (marionette) or plain firefox --marionette, then attach.",
