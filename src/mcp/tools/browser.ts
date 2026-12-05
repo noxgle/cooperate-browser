@@ -4,7 +4,7 @@ import type { Backend } from "../../firefox/backends/backend.js";
 import { jsonResult, errorResult } from "./_helpers.js";
 
 export function registerBrowserTools(server: McpServer, backend: Backend): void {
-  server.tool("browser_status", "Check whether the bridge is attached to Firefox.", {}, async () => {
+  server.tool("browser_status", "Check whether the bridge is attached to Firefox. In native mode shows this session's bridgeId/myTabId and all sessions sharing the browser.", {}, async () => {
     try {
       return jsonResult({ ...backend.status(), backend: backend.name });
     } catch (err) {
@@ -45,6 +45,10 @@ export function registerBrowserTools(server: McpServer, backend: Backend): void 
           connected: st.connected,
           geckodriverUrl: st.geckodriverUrl,
           windows: 1,
+          sessionLabel: st.sessionLabel,
+          bridgeId: st.bridgeId,
+          myTabId: st.myTabId,
+          sessions: st.sessions,
           tabs,
           activeTab: active,
           url: page?.url ?? active?.url ?? "",

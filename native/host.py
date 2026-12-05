@@ -3,14 +3,19 @@
 
 Bridges two local hops the stock Firefox cannot do alone:
 
-  MCP bridge (TS) --NDJSON stdio--> this host --ws 127.0.0.1--> extension
+  MCP bridges (TS) --NDJSON TCP--> this host --ws 127.0.0.1--> extension
 
 Why this shape: Native Messaging only allows extension -> host spawning,
 so for bridge-initiated calls the extension dials OUT to a tiny ws server
-here. Single extension socket at a time (same 1-session rule as Marionette).
+here. ONE extension socket, MANY bridge clients: the host is a multiplexer,
+so several agent sessions (several MCP bridge processes) can share ONE
+Firefox. Each bridge sends its unique bridgeId; the extension owns a tab per
+bridgeId. Requests are serialized before entering the extension socket.
 
 Protocol (both hops): {"id": N, "method": "...", "params": {...}}
   -> {"id": N, "ok": true, "result": {...}} | {"id": N, "ok": false, "error": "..."}
+The host rewrites client ids to its own global gid on the extension hop,
+then translates replies back to the caller's id (clients all start at 1).
 Special: {"method": "host.hello"} is answered locally (proves the pipe works
 even before the extension connects); everything else requires the extension.
 """
@@ -19,6 +24,7 @@ import json
 import os
 import re
 import sys
+import uuid
 
 WS_PORT = int(os.environ.get("FF_NATIVE_WS_PORT", "8765"))
 
@@ -31,10 +37,17 @@ except ImportError:
 
 TCP_PORT = int(os.environ.get("FF_NATIVE_TCP_PORT", "8767"))
 
-BRIDGE_ACTIVE_MSG = (
-    "another bridge holds this Firefox (1-session rule); "
-    "stop it first"
-)
+
+class BridgeConn:
+    """One attached MCP bridge (stdio or TCP)."""
+
+    def __init__(self, token: str, writer, stdio: bool = False) -> None:
+        self.token = token
+        self.writer = writer
+        self.stdio = stdio
+        self.bridge_id = ""   # unique per bridge process (tab ownership key)
+        self.label = ""       # SESSION_ID label from its MCP config
+        self.last_activity = 0.0
 
 
 class Host:
@@ -43,9 +56,17 @@ class Host:
         self.ext_ready = asyncio.Event()
         self.ext_last_activity = 0.0
         self.seq = 0
-        self.pending: dict[int, asyncio.Future] = {}
+        # gid -> (future, connection token, caller's local id)
+        self.pending: dict[int, tuple] = {}
         self.loop = asyncio.get_event_loop()
-        self.bridge_writer = None  # single active bridge (stdio or TCP)
+        # Many bridges, one extension socket. Keyed by transport token.
+        self.bridges: dict[str, BridgeConn] = {}
+        # Latest session->tab map pushed by the extension.
+        self.ext_sessions: dict[str, dict] = {}
+        # Serialize ALL extension traffic: background uid counters, active
+        # tab and dom state are shared across bridges.
+        self.op_lock = asyncio.Lock()
+        self.tcp_server = None
 
     # ---- extension side (ws server) ----
     async def on_extension(self, ws):
@@ -92,15 +113,38 @@ class Host:
                 if not isinstance(msg, dict):
                     print(f"[ffmcp-host] dropping non-object frame: {str(raw)[:80]}", file=sys.stderr)
                     continue
+                # Extension pushes its session->tab map on every mutation.
+                # No id: informative frame, never a reply to a bridge call.
+                if msg.get("method") == "session.map":
+                    sessions = msg.get("sessions")
+                    if isinstance(sessions, list):
+                        self.ext_sessions = {
+                            str(s.get("bridgeId")): s for s in sessions
+                            if isinstance(s, dict) and s.get("bridgeId")
+                        }
+                    continue
                 mid = msg.get("id")
-                fut = self.pending.pop(mid, None) if isinstance(mid, int) else None
-                if fut is not None and not fut.done():
-                    fut.set_result(msg)
+                entry = self.pending.pop(mid, None) if isinstance(mid, int) else None
+                if entry is not None:
+                    fut = entry[0]
+                    if not fut.done():
+                        fut.set_result(msg)
         finally:
             hb.cancel()
+            # A silent-socket takeover closes the OLD ws while the NEW one is
+            # already serving: never clear readiness (or fail its replies).
             if self.ext_ws is ws:
                 self.ext_ws = None
                 self.ext_ready.clear()
+            # Never leave a bridge waiting 15s after the socket dies: hand
+            # every waiter a clean error translated back to its own id.
+            for gid, (fut, _tok, _mid) in list(self.pending.items()):
+                self.pending.pop(gid, None)
+                if not fut.done():
+                    fut.set_result({
+                        "id": gid, "ok": False,
+                        "error": "extension disconnected; retry after it reconnects",
+                    })
             try:
                 code = ws.close_code
             except Exception:
@@ -143,10 +187,9 @@ class Host:
         except Exception as exc:
             print(f"[ffmcp-host] no stdio pipe ({exc}); use --standalone for service mode", file=sys.stderr)
             return
-        if self.bridge_writer is not None:
-            print("[ffmcp-host] refusing stdio bridge: " + BRIDGE_ACTIVE_MSG, file=sys.stderr)
-            return
-        self.bridge_writer = ("stdio", sys.stdout)
+        token = "stdio-" + uuid.uuid4().hex[:8]
+        self.bridges[token] = BridgeConn(token, sys.stdout, stdio=True)
+        print(f"[ffmcp-host] stdio bridge attached ({token})", file=sys.stderr)
         idle_since = self.loop.time()
         while True:
             # Orphan reap: a stdio host whose bridge died WITHOUT closing
@@ -164,14 +207,16 @@ class Host:
                     msg = json.loads(line.decode("utf-8"))
                 except json.JSONDecodeError:
                     continue
-                asyncio.create_task(self.handle_bridge_msg(msg, self._reply_stdio))
+                if isinstance(msg, dict):
+                    self.apply_identity(self.bridges.get(token), msg)
+                    asyncio.create_task(self.handle_bridge_msg(token, msg, self._reply_stdio))
                 continue
             if line == b"":
                 break  # EOF: bridge went away cleanly
             if self.loop.time() - idle_since > 120 and os.getppid() == 1:
                 print("[ffmcp-host] orphaned (ppid 1) and idle: exiting", file=sys.stderr)
                 break
-        self.bridge_writer = None
+        await self.release_bridge(token)
         # stdin closed: terminate so a fresh spawned host can take over
         os._exit(0)
 
@@ -179,19 +224,82 @@ class Host:
         sys.stdout.write(json.dumps(obj) + "\n")
         sys.stdout.flush()
 
-    async def handle_bridge_msg(self, msg, reply):
+    def _next_gid(self) -> int:
+        self.seq += 1
+        return self.seq
+
+    def apply_identity(self, conn, msg) -> None:
+        """Read session identity at frame arrival, not in the queued task."""
+        if conn is None:
+            return
+        conn.last_activity = self.loop.time()
+        params = msg.get("params") if isinstance(msg, dict) else None
+        if isinstance(params, dict):
+            bid = params.get("bridgeId")
+            lab = params.get("sessionId")
+            if isinstance(bid, str) and bid:
+                conn.bridge_id = bid
+            if isinstance(lab, str) and lab:
+                conn.label = lab
+
+    def connected_sessions(self) -> list:
+        """Attached bridges + tab metadata pushed by the extension."""
+        out = []
+        for conn in self.bridges.values():
+            info = dict(self.ext_sessions.get(conn.bridge_id, {}))
+            info["bridgeId"] = conn.bridge_id
+            info["label"] = conn.label
+            out.append(info)
+        return out
+
+    async def release_bridge(self, token: str) -> None:
+        """Drop a bridge; tell the extension to free its tab ownership."""
+        conn = self.bridges.pop(token, None)
+        bid = conn.bridge_id if conn else ""
+        if not bid or any(c.bridge_id == bid for c in self.bridges.values()):
+            return
+        try:
+            await asyncio.wait_for(self.ext_ready.wait(), timeout=2)
+            if self.op_lock.locked():
+                return  # another op owns the extension; skip best-effort release
+            async with self.op_lock:
+                ws = self.ext_ws
+                if ws is not None:
+                    await ws.send(json.dumps({
+                        "id": self._next_gid(),
+                        "method": "session.release",
+                        "params": {"bridgeId": bid},
+                    }))
+        except Exception:
+            pass  # best effort: a dead bridge must never break the others
+
+    async def handle_bridge_msg(self, token, msg, reply):
         mid = msg.get("id")
         method = msg.get("method", "")
         params = msg.get("params", {})
+        if not isinstance(params, dict):
+            params = {}
+        # Session identity comes from EVERY bridge request. bridgeId (unique
+        # per bridge process) is the tab ownership key; label is cosmetic.
+        self.apply_identity(self.bridges.get(token), msg)
         if method == "host.hello":
             reply({
                 "id": mid,
                 "ok": True,
                 "result": {
-                    "host": "ffmcp-python/0.4.0",
+                    "host": "ffmcp-python/0.5.0",
                     "firefox_instances": list_firefox_instances(),
                     "proc_visible": visible_pid_count(),
+                    "extensionConnected": self.ext_ws is not None,
+                    "sessions": self.connected_sessions(),
                 },
+            })
+            return
+        if method == "session.list":
+            # Local answer from the pushed map; no extension round trip.
+            reply({
+                "id": mid, "ok": True,
+                "result": {"sessions": self.connected_sessions()},
             })
             return
         if method == "shot.save":
@@ -234,28 +342,38 @@ class Host:
         if ws is None:
             reply({"id": mid, "ok": False, "error": "extension not connected"})
             return
+        # Clients all count from 1, so never use their id on the shared
+        # extension socket. Rewrite to a host-global gid and translate the
+        # reply back to (connection, local id).
+        gid = self._next_gid()
         fut: asyncio.Future = self.loop.create_future()
-        self.pending[mid] = fut
+        self.pending[gid] = (fut, token, mid)
         try:
-            await ws.send(json.dumps({"id": mid, "method": method, "params": params}))
-            res = await asyncio.wait_for(fut, timeout=15)
-            reply(res if res.get("id") == mid else {"id": mid, "ok": False, "error": "protocol mismatch"})
+            async with self.op_lock:
+                await ws.send(json.dumps({"id": gid, "method": method, "params": params}))
+                res = await asyncio.wait_for(fut, timeout=15)
+            if isinstance(res, dict):
+                out = dict(res)
+                out["id"] = mid
+                reply(out)
+            else:
+                reply({"id": mid, "ok": False, "error": "protocol mismatch: non-object extension reply"})
         except asyncio.TimeoutError:
-            self.pending.pop(mid, None)
+            self.pending.pop(gid, None)
             reply({"id": mid, "ok": False, "error": f"extension timeout on {method}"})
+        except Exception as exc:
+            self.pending.pop(gid, None)
+            reply({"id": mid, "ok": False, "error": f"extension bridge error on {method}: {exc}"})
 
     # ---- bridge side (NDJSON over TCP, standalone/service mode) ----
     async def serve_tcp(self):
         async def on_bridge(reader, writer):
             peer = writer.get_extra_info("peername")
-            if self.bridge_writer is not None:
-                writer.write((json.dumps({"id": 0, "ok": False, "error": BRIDGE_ACTIVE_MSG}) + "\n").encode())
-                await writer.drain()
-                writer.close()
-                print(f"[ffmcp-host] refused second bridge from {peer}", file=sys.stderr)
-                return
-            self.bridge_writer = ("tcp", writer)
-            print(f"[ffmcp-host] bridge attached from {peer}", file=sys.stderr)
+            token = "tcp-" + uuid.uuid4().hex[:8]
+            conn = BridgeConn(token, writer)
+            conn.last_activity = self.loop.time()
+            self.bridges[token] = conn
+            print(f"[ffmcp-host] bridge attached from {peer} ({token})", file=sys.stderr)
             try:
                 while True:
                     line = await reader.readline()
@@ -265,23 +383,27 @@ class Host:
                         msg = json.loads(line.decode("utf-8"))
                     except json.JSONDecodeError:
                         continue
+                    if not isinstance(msg, dict):
+                        continue
+                    self.apply_identity(conn, msg)
 
                     def reply(obj, w=writer):
                         w.write((json.dumps(obj) + "\n").encode())
 
-                    asyncio.create_task(self.handle_bridge_msg(msg, reply))
+                    asyncio.create_task(self.handle_bridge_msg(token, msg, reply))
                     await asyncio.sleep(0)  # let reply flush ordering stay sane
             finally:
-                if self.bridge_writer and self.bridge_writer[1] is writer:
-                    self.bridge_writer = None
+                await self.release_bridge(token)
                 try:
                     writer.close()
                 except Exception:
                     pass
                 print(f"[ffmcp-host] bridge detached ({peer})", file=sys.stderr)
 
-        await asyncio.start_server(on_bridge, "127.0.0.1", TCP_PORT, limit=Host.LINE_LIMIT)
-        print(f"[ffmcp-host] tcp bridges on 127.0.0.1:{TCP_PORT}", file=sys.stderr)
+        self.tcp_server = await asyncio.start_server(
+            on_bridge, "127.0.0.1", TCP_PORT, limit=Host.LINE_LIMIT,
+        )
+        print(f"[ffmcp-host] tcp bridges on 127.0.0.1:{TCP_PORT} (multi-session)", file=sys.stderr)
 
 def visible_pid_count():
     """How many PIDs can we see at all — sandbox detector (<20 = hidden /proc)."""
@@ -470,12 +592,12 @@ async def main():
             ping_timeout=None,
         )
     except OSError:
-        # Single-host model: the extension talks to exactly one host.
+        # One host owns the extension socket; many bridges attach over TCP.
         # No traceback — print who holds the port so the operator can decide.
         print(
-            f"[ffmcp-host] port 127.0.0.1:{WS_PORT} busy — another host is running "
-            f"(check: ss -ltnp | grep {WS_PORT}). Stop it first; two bridges "
-            f"cannot share one Firefox (same 1-session rule as Marionette).",
+            f"[ffmcp-host] port 127.0.0.1:{WS_PORT} busy — another host already "
+            f"serves this Firefox (check: ss -ltnp | grep {WS_PORT}). MCP bridges "
+            f"should attach over TCP 127.0.0.1:{TCP_PORT}; do not spawn a second host.",
             file=sys.stderr,
         )
         sys.exit(3)

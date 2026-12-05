@@ -21,6 +21,86 @@ let retryMs = RETRY_BASE_MS;
 // querySelector would resolve the wrong node).
 let uidSeq = 0;
 
+// Multi-session: each BRIDGE PROCESS (bridgeId) owns one tab in this shared
+// Firefox. SESSION_ID labels may repeat; bridgeId never does. The map lives
+// in storage.session (falls back to local) because Firefox recreates the
+// background page roughly every minute and a plain Map would lose owners.
+const SESSION_STORE_KEY = "ffmcp.sessionTabs";
+let sessionTabs = new Map(); // bridgeId -> tabId (string)
+
+function sessionStore() {
+  try {
+    return (browser.storage && (browser.storage.session || browser.storage.local)) || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function persistSessions() {
+  try {
+    const store = sessionStore();
+    if (store) await store.set({ [SESSION_STORE_KEY]: Object.fromEntries(sessionTabs) });
+  } catch (_) { /* storage blocked: in-memory only */ }
+}
+
+async function restoreSessions() {
+  try {
+    const store = sessionStore();
+    if (store) {
+      const raw = await store.get(SESSION_STORE_KEY);
+      const saved = raw && raw[SESSION_STORE_KEY];
+      if (saved && typeof saved === "object") {
+        sessionTabs = new Map(Object.entries(saved).filter(([, v]) => typeof v === "string"));
+      }
+    }
+    // Prune tabs that no longer exist (browser restart / manual close).
+    const tabs = await browser.tabs.query({});
+    const live = new Set(tabs.map((t) => String(t.id)));
+    for (const [bid, tid] of sessionTabs) if (!live.has(tid)) sessionTabs.delete(bid);
+  } catch (_) {
+    sessionTabs = new Map();
+  }
+  await pushSessionMap();
+}
+
+async function pushSessionMap() {
+  await persistSessions();
+  const tabs = await allTabs().catch(() => []);
+  const byId = new Map(tabs.map((t) => [t.id, t]));
+  const sessions = [...sessionTabs].map(([bridgeId, tabId]) => {
+    const t = byId.get(tabId);
+    return {
+      bridgeId,
+      tabId,
+      url: t ? t.url : "",
+      title: t ? t.title : "",
+      label: "", // host fills in the SESSION_ID label from its own registry
+    };
+  });
+  send({ method: "session.map", sessions });
+}
+
+function ownerOf(tabId) {
+  for (const [bid, tid] of sessionTabs) if (tid === String(tabId)) return bid;
+  return "";
+}
+
+function sessionIdOf(p) {
+  return String((p && p.bridgeId) || "shared");
+}
+
+function assertOwned(tab, p) {
+  const owner = ownerOf(tab.id);
+  if (owner && owner !== sessionIdOf(p) && !p.allowCrossSession) {
+    throw new Error(
+      `tab ${tab.id} belongs to another agent session (${owner.slice(0, 8)}); ` +
+        `work in your own tab or set FF_ALLOW_CROSS_SESSION=1 in the BRIDGE env`,
+    );
+  }
+}
+
+restoreSessions();
+
 function log(...args) {
   console.log("[ffmcp-native]", ...args);
 }
@@ -62,43 +142,56 @@ async function allTabs() {
     url: t.url || "",
     title: t.title || "",
     windowId: t.windowId,
+    // Informative: which bridge owns this tab (undefined = unowned).
+    sessionId: ownerOf(t.id) || undefined,
   }));
 }
 
 async function dispatch(method, p) {
   switch (method) {
     case "host.hello":
-      return { extension: "ffmcp-native/0.6.0", methods: ["tabs.list", "tabs.activate", "tabs.open", "tabs.close", "nav.go", "nav.reload", "nav.back", "nav.forward", "page.info", "page.text", "page.snapshot", "dom.find", "dom.act", "dom.get", "page.scroll", "page.probe", "wait.nav", "wait.element", "wait.dom", "shot.capture", "dl.list"] };
+      return { extension: "ffmcp-native/0.7.0", sessions: [...sessionTabs].map(([bridgeId, tabId]) => ({ bridgeId, tabId })), methods: ["tabs.list", "tabs.activate", "tabs.open", "tabs.close", "nav.go", "nav.reload", "nav.back", "nav.forward", "page.info", "page.text", "page.snapshot", "dom.find", "dom.act", "dom.get", "page.scroll", "page.probe", "wait.nav", "wait.element", "wait.dom", "shot.capture", "dl.list", "session.release", "session.list"] };
+    case "session.list":
+      return { sessions: [...sessionTabs].map(([bridgeId, tabId]) => ({ bridgeId, tabId })) };
+    case "session.release": {
+      const bid = String(p.bridgeId || "");
+      if (bid && sessionTabs.delete(bid)) await pushSessionMap();
+      return { ok: true };
+    }
     case "tabs.list": {
       return { tabs: await allTabs() };
     }
     case "tabs.activate": {
       const tabs = await allTabs();
+      const bid = sessionIdOf(p);
+      const mine = sessionTabs.get(bid);
       let target = null;
       if (p.tabId !== undefined) target = tabs.find((t) => t.id === String(p.tabId));
       else if (p.index !== undefined) target = tabs.find((t) => t.index === p.index);
-      else target = tabs.find((t) => t.active) || tabs[0];
+      else target = (mine && tabs.find((t) => t.id === mine)) || tabs.find((t) => t.active) || tabs[0];
       if (!target) throw new Error("no tabs available");
+      assertOwned(target, p);
       await browser.tabs.update(Number(target.id), { active: true });
       await browser.windows.update(target.windowId, { focused: true });
+      sessionTabs.set(bid, String(target.id));
+      await pushSessionMap();
       const fresh = await allTabs();
       return { tab: fresh.find((t) => t.id === target.id) };
     }
     case "tabs.open": {
+      const bid = sessionIdOf(p);
       const created = await browser.tabs.create({ url: p.url || "about:blank", active: true });
       // Match Marionette driver.get semantics: resolve only after load commits.
       if (p.url && p.url !== "about:blank") await waitForLoad(Number(created.id), 10000).catch(() => undefined);
+      sessionTabs.set(bid, String(created.id));
+      await pushSessionMap();
       const fresh = await allTabs();
       return { tab: fresh.find((t) => t.id === String(created.id)) };
     }
     case "nav.go": {
       // navigate() rejects non-http(s) explicitly; tabs.update would fail opaquely.
       if (!/^https?:\/\//i.test(p.url || "")) throw new Error(`refusing to navigate to non-http(s) URL: ${p.url}`);
-      const tabs = await allTabs();
-      const target = p.tabId !== undefined
-        ? tabs.find((t) => t.id === String(p.tabId))
-        : tabs.find((t) => t.active) || tabs[0];
-      if (!target) throw new Error("no tabs available");
+      const target = await needTab(p);
       await browser.tabs.update(Number(target.id), { url: p.url });
       // Match Marionette driver.get: resolve after load commits (best-effort).
       await waitForLoad(Number(target.id), 10000).catch(() => undefined);
@@ -354,8 +447,9 @@ async function dispatch(method, p) {
       // Event-driven (webNavigation) with immediate-state fast path.
       const timeout = Math.min(Math.max(p.timeoutMs || 10000, 500), 60000);
       const check = async () => {
+        const preferred = await needTab(p);
         const tabs = await allTabs();
-        const t = p.tabId !== undefined ? tabs.find((x) => x.id === String(p.tabId)) : tabs.find((x) => x.active) || tabs[0];
+        const t = p.tabId !== undefined ? tabs.find((x) => x.id === String(p.tabId)) : preferred;
         if (!t) return null;
         if (p.urlContains && !(t.url || "").includes(p.urlContains)) return null;
         try {
@@ -461,13 +555,18 @@ async function dispatch(method, p) {
       const format = p.format === "jpeg" ? "jpeg" : "png";
       const quality = Math.min(Math.max(Number(p.quality ?? 60), 1), 100);
       const opts = format === "jpeg" ? { format, quality } : { format };
-      const dataUrl = await browser.tabs.captureVisibleTab(undefined, opts);
+      // captureVisibleTab only sees the ACTIVE tab: raise this session's own
+      // tab first instead of screenshotting a different agent's page.
+      const tab = await needTab(p);
+      try {
+        await browser.tabs.update(Number(tab.id), { active: true });
+        await browser.windows.update(tab.windowId, { focused: true });
+      } catch (_) { /* best effort (headless windows) */ }
+      const dataUrl = await browser.tabs.captureVisibleTab(tab.windowId, opts);
       const headerEnd = String(dataUrl).indexOf(",");
       const mimeType = format === "jpeg" ? "image/jpeg" : "image/png";
       const base64 = headerEnd >= 0 ? String(dataUrl).slice(headerEnd + 1) : "";
-      const tabs = await allTabs();
-      const active = tabs.find((t) => t.active) || tabs[0];
-      return { tabId: active ? active.id : "", mimeType, base64, bytes: Math.round((base64.length * 3) / 4) };
+      return { tabId: tab.id, mimeType, base64, bytes: Math.round((base64.length * 3) / 4) };
     }
     case "dl.list": {
       const items = await browser.downloads.search({ limit: 20, orderBy: ["-startTime"] });
@@ -490,12 +589,18 @@ async function dispatch(method, p) {
     }
     case "tabs.close": {
       const tabs = await allTabs();
+      const mine = sessionTabs.get(sessionIdOf(p));
       let target = null;
       if (p.tabId !== undefined) target = tabs.find((t) => t.id === String(p.tabId));
       else if (p.index !== undefined) target = tabs.find((t) => t.index === p.index);
-      else target = tabs.find((t) => t.active) || tabs[0];
+      else target = (mine && tabs.find((t) => t.id === mine)) || tabs.find((t) => t.active) || tabs[0];
       if (!target) throw new Error("no tabs available");
+      assertOwned(target, p);
       await browser.tabs.remove(Number(target.id));
+      for (const [bid, tid] of sessionTabs) {
+        if (tid === String(target.id)) { sessionTabs.delete(bid); break; }
+      }
+      await pushSessionMap();
       const fresh = await allTabs();
       return { closed: target, active: fresh.find((t) => t.active) || fresh[0] || null };
     }
@@ -510,10 +615,36 @@ async function needTabId(p) {
 
 async function needTab(p) {
   const tabs = await allTabs();
-  const target = p.tabId !== undefined
-    ? tabs.find((t) => t.id === String(p.tabId))
-    : tabs.find((t) => t.active) || tabs[0];
-  if (!target) throw new Error("no tabs available");
+  if (!tabs.length) throw new Error("no tabs available");
+  const bid = sessionIdOf(p);
+  // Explicit tabId always wins, but never silently hijack another agent.
+  if (p.tabId !== undefined) {
+    const target = tabs.find((t) => t.id === String(p.tabId));
+    if (!target) throw new Error(`tab ${p.tabId} not found`);
+    assertOwned(target, p);
+    return target;
+  }
+  // Already bound: follow OUR tab, never whatever happens to be active.
+  const bound = sessionTabs.get(bid);
+  if (bound) {
+    const mine = tabs.find((t) => t.id === bound);
+    if (mine) return mine;
+    sessionTabs.delete(bid); // tab was closed: rebind below
+  }
+  // First call: claim the human's active tab if it is unowned; otherwise
+  // allocate a fresh background tab so sessions cannot fight over focus.
+  const active = tabs.find((t) => t.active) || tabs[0];
+  let target;
+  if (!ownerOf(active.id)) {
+    target = active;
+  } else {
+    const created = await browser.tabs.create({ url: "about:blank", active: false });
+    target = tabs.find((t) => t.id === String(created.id))
+      || (await allTabs()).find((t) => t.id === String(created.id))
+      || { id: String(created.id), url: "about:blank", title: "", windowId: active.windowId };
+  }
+  sessionTabs.set(bid, String(target.id));
+  await pushSessionMap();
   return target;
 }
 
@@ -564,6 +695,8 @@ function connect() {
     dialInFlight = false;
     log(`[${PAGE_ID}] connected to host`, WS_URL);
     retryMs = RETRY_BASE_MS;
+    // Host caches tab ownership from this push (fresh after every reconnect).
+    void pushSessionMap();
   };
   ws.onmessage = (ev) => {
     if (typeof ev.data === "string" && ev.data.startsWith("hb:")) {

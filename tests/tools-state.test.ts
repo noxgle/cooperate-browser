@@ -18,6 +18,14 @@ describe("config", () => {
     expect(cfg.marionettePort).toBe(2829);
     expect(cfg.actionDelayMs).toBe(0);
   });
+
+  it("gives every bridge process its own id even with the same SESSION_ID", () => {
+    const a = loadConfig({ SESSION_ID: "one-manual-1" });
+    const b = loadConfig({ SESSION_ID: "one-manual-1" });
+    expect(a.sessionId).toBe(b.sessionId); // label may repeat
+    expect(a.bridgeId).not.toBe(b.bridgeId); // tab ownership key must not
+    expect(a.sessionLogPath).toContain(String(process.pid));
+  });
 });
 
 describe("session-log redaction", () => {

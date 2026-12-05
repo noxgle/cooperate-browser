@@ -6,6 +6,8 @@
  *  2. `geckodriver --connect-existing --marionette-port 2828 --port 4444`
  *  3. `GECKODRIVER_URL=http://127.0.0.1:4444 npm start`
  */
+import { randomUUID } from "node:crypto";
+
 export interface BridgeConfig {
   geckodriverUrl: string;
   marionettePort: number;
@@ -14,7 +16,15 @@ export interface BridgeConfig {
   maxTextChars: number;
   maxSnapshotNodes: number;
   sessionLogPath: string;
+  /** Human label from SESSION_ID env (may repeat across sessions). */
   sessionId: string;
+  /**
+   * Unique id of THIS bridge process. Generated per process, independent of
+   * SESSION_ID. It is the ownership key for the per-session tab in the
+   * extension: several agents can share one browser even with an identical
+   * SESSION_ID label in their MCP config.
+   */
+  bridgeId: string;
   /**
    * The profile THIS bridge works with (name or path). Enforced on connect:
    * no matching running instance -> hard error (silent work on the wrong
@@ -42,6 +52,7 @@ function num(env: string | undefined, fallback: number): number {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
   const now = new Date().toISOString().replace(/[:.]/g, "-");
+  const sessionId = env.SESSION_ID ?? `poc-${now}`;
   return {
     geckodriverUrl: env.GECKODRIVER_URL ?? "http://127.0.0.1:4444",
     marionettePort: num(env.MARIONETTE_PORT, 2828),
@@ -52,9 +63,12 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): BridgeConfig {
     // the limit"). Raise via env for clients with bigger previews.
     maxTextChars: num(env.MAX_TEXT_CHARS, 6_000),
     maxSnapshotNodes: num(env.MAX_SNAPSHOT_NODES, 150),
+    // pid suffix keeps logs separate when several agent sessions share the
+    // same SESSION_ID label (e.g. the `one` config "one-manual-1").
     sessionLogPath:
-      env.SESSION_LOG_PATH ?? `logs/session-${env.SESSION_ID ?? now}.jsonl`,
-    sessionId: env.SESSION_ID ?? `poc-${now}`,
+      env.SESSION_LOG_PATH ?? `logs/session-${sessionId}-${process.pid}.jsonl`,
+    sessionId,
+    bridgeId: randomUUID(),
     profile: env.FF_PROFILE ?? env.FF_AGENT_PROFILE ?? "esr-shared",
     headless: /^(1|true|yes)$/i.test(env.FF_HEADLESS ?? ""),
     autoLaunch: env.FF_AUTO_LAUNCH === undefined ? true : /^(1|true|yes)$/i.test(env.FF_AUTO_LAUNCH),

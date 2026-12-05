@@ -32,6 +32,10 @@ export class NativeBackend implements Backend {
   private instances: Array<{ pid: number; profile: string; binary?: string }> = [];
   private procBlind = false;
   private noBrowser = false;
+  // Multi-session view from the shared host / extension.
+  private sessions: Array<{ bridgeId: string; label: string; tabId?: string; url?: string }> = [];
+  private extensionConnected = false;
+  private myTabId = "";
 
   /** Does a scanned profile path/name match the expected FF_PROFILE? */
   private static profileMatches(scanned: string, expected: string): boolean {
@@ -42,7 +46,12 @@ export class NativeBackend implements Backend {
 
   async ensureConnected(): Promise<void> {
     if (this.client) return;
-    this.client = new NativeHostClient();
+    const cfg = getConfig();
+    this.client = new NativeHostClient({
+      sessionId: cfg.sessionId,   // human label (may repeat)
+      bridgeId: cfg.bridgeId,     // unique per bridge process (tab owner)
+      allowCrossSession: /^(1|true|yes)$/i.test(process.env.FF_ALLOW_CROSS_SESSION ?? ""),
+    });
     await this.client.start();
     // Snapshot the process landscape: with >1 Firefox running, the serving
     // instance is ambiguous (lesson: silent writes to a hidden window).
@@ -66,10 +75,23 @@ export class NativeBackend implements Backend {
       const procs = Number(hello.proc_visible ?? 0);
       this.procBlind = this.instances.length === 0 && procs > 0 && procs < 20;
       this.noBrowser = this.instances.length === 0 && procs >= 20;
+      const rawSessions = Array.isArray(hello.sessions) ? hello.sessions : [];
+      this.sessions = rawSessions.map((s: Record<string, unknown>) => ({
+        bridgeId: String(s.bridgeId ?? ""),
+        label: String(s.label ?? ""),
+        ...(s.tabId ? { tabId: String(s.tabId) } : {}),
+        ...(s.url ? { url: String(s.url) } : {}),
+      }));
+      this.extensionConnected = hello.extensionConnected === true;
+      const mine = this.sessions.find((s) => s.bridgeId === getConfig().bridgeId);
+      this.myTabId = mine?.tabId ?? "";
     } catch {
       this.instances = [];
       this.procBlind = false;
       this.noBrowser = false;
+      this.sessions = [];
+      this.extensionConnected = false;
+      this.myTabId = "";
     }
   }
 
@@ -128,11 +150,18 @@ export class NativeBackend implements Backend {
               ? getConfig().autoLaunch
                 ? "attached to native host, but NO Firefox-ESR is visible and auto-launch failed — start firefox-esr on the test profile, then reconnect"
                 : "attached to native host, but NO Firefox-ESR is visible (plain Release is ignored by design) — start firefox-esr or call launch_browser, then reconnect"
-              : "attached to native host",
+              : this.sessions.length > 1
+                 ? `attached to native host (${this.sessions.length} agent sessions share this Firefox; each owns its own tab)`
+                 : "attached to native host",
       firefoxInstances: this.instances,
       instanceAmbiguous: ambiguous || undefined,
       instanceUnknown: unknown || undefined,
       expectedProfile: getConfig().profile,
+      sessionLabel: cfg.sessionId,
+      bridgeId: cfg.bridgeId,
+      myTabId: this.myTabId || undefined,
+      extensionConnected: this.extensionConnected,
+      sessions: this.sessions,
     };
   }
 
@@ -150,7 +179,10 @@ export class NativeBackend implements Backend {
   async getActiveTab(): Promise<TabInfo | null> {
     await this.requireProfile("getActiveTab");
     const tabs = await this.listTabs();
-    return tabs.find((t) => t.active) ?? tabs[0] ?? null;
+    // listTabs() refreshed host.hello, so myTabId is current. Prefer OUR tab:
+    // the globally active one may belong to a different agent session.
+    const mine = this.myTabId ? tabs.find((t) => t.id === this.myTabId) : undefined;
+    return mine ?? tabs.find((t) => t.active) ?? tabs[0] ?? null;
   }
   async activateTab(ref: TabRef): Promise<TabInfo> {
     await this.requireProfile("activateTab");
@@ -405,6 +437,21 @@ export class NativeBackend implements Backend {
     }
     if (!root) throw new Error("launch_browser: repo root not found");
     const profileDir = join(root, "profiles", name);
+    // Multi-session attach-first: any ESR already running on this profile is
+    // THE shared browser for every bridge. Never open a second window just
+    // because this session happened to start later than another one.
+    try {
+      const hello = await this.need().call("host.hello", {});
+      const list = (hello.firefox_instances ?? []) as Array<{ pid: number; profile: string }>;
+      const running = list.find((i) => NativeBackend.profileMatches(i.profile, name));
+      if (running?.pid) {
+        await this.refreshInstances();
+        await this.focusWindow();
+        return { pid: running.pid, profile: name, profileDir, attached: true };
+      }
+    } catch {
+      /* host not ready: fall back to the profile-lock checks below */
+    }
     mkdirSync(profileDir, { recursive: true });
     // Unsigned force-install needs signatures off (ESR-only pref, same as
     // install-esr.sh/stack.sh write). Without it policies silently skip us.

@@ -221,6 +221,36 @@ idle → instant call green, 3 socket events total (vs dozens before).
 Side catch: IANA removed `<h1>` from example.com — parity now asserts
 stable copy ("documentation examples", `css: p`).
 
+## Multi-session (2026-12-05): N bridges → 1 Firefox, own tab per session
+
+Supersedes the 1-session rule for the NATIVE backend only.
+
+- `NativeHostClient`: TCP-first; if no host listens, wins an atomic
+  `logs/.native-host.lock` (`open('wx')`), spawns `host.py --standalone`
+  detached and waits for :8767. `exit 3` (another host won the port) means
+  "attach to it", not failure. `stop()` only closes our socket — the shared
+  host survives the first agent's exit.
+- `host.py`: registry of many bridges; host-global `gid` rewritten on the
+  extension hop and translated back to each caller's local id (clients all
+  count from 1); one `asyncio.Lock` serializes all extension traffic;
+  pending futures are resolved with a clean error on extension disconnect;
+  `session.release` on bridge disconnect; `session.map` pushed by the
+  extension keeps tab metadata fresh in `host.hello`/`browser_status`.
+- Extension: `bridgeId → tabId` in `browser.storage.session` (fallback
+  `local`), pruned on load; first caller claims the unowned active tab,
+  later callers get fresh `about:blank` tabs; explicit cross-session `tabId`
+  refused unless `FF_ALLOW_CROSS_SESSION=1` in the BRIDGE env; `shot.capture`
+  activates its own tab before `captureVisibleTab`.
+- `config.ts`: `bridgeId` = UUID per process, `SESSION_ID` stays a label;
+  default log path gains `-<pid>` so identical labels do not merge logs.
+- `launch_browser`: attach-first via `host.hello.firefox_instances` — a
+  running matching ESR returns `attached:true`, never a second window.
+- `scripts/stack.sh`: reuses an existing host instead of spawning a
+  duplicate; new `host-stop` command for the shared singleton.
+- Tests: `tests/native-host-multisession.test.ts` (2 fake-host clients),
+  config uniqueness test; `npm test` 24/24, typecheck clean. Manual scenario
+  in `tests/scenarios/multi-session.md`.
+
 ## Architecture on this branch
 
 ```
@@ -243,5 +273,7 @@ phase by phase (F1→F5). Unmigrated tools route to MarionetteBackend in dev
 - Synthetic input limits (documented, accepted by stakeholder).
 - Extension review/signing latency for install path.
 - `<all_urls>` permission UX (scary prompt; narrow to user allowlist later).
-- One session per Firefox still applies (extension port model: single host
-  connection; second MCP host gets a clear error, same as Marionette).
+- One session per Firefox still applies to MARIONETTE only. Native now
+  supports many MCP bridges on one host/Firefox with per-session tabs
+  (see multi-session section above); a competing driver/devtools is still
+  outside the model.

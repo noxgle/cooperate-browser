@@ -1,4 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { mkdir, open, readFile, rm } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
@@ -6,11 +7,13 @@ import { fileURLToPath } from "node:url";
 import { connect, type Socket } from "node:net";
 
 /**
- * Client to the Python native host. Two transports, one protocol (NDJSON):
- *  1. TCP 127.0.0.1:8767 — persistent/service host (preferred; production).
- *  2. Spawned child over stdio — dev fallback when no service host runs.
- * Single Firefox session rule applies on both (second bridge gets a clear
- * error, never a stolen session).
+ * Client to the Python native host. One persistent host serves MANY bridges:
+ *   MCP bridge A/B/C --NDJSON TCP 127.0.0.1:8767--> host --ws--> extension
+ *
+ * The first bridge starts the host (detached, survives bridge exit); later
+ * bridges attach to the same TCP port. A lockfile makes the start atomic.
+ * A stdio-spawned host is kept as a dev fallback, but multi-session always
+ * uses the shared TCP host.
  */
 
 /** Walk up from this module until native/host.py is found (works from src/ and dist/). */
@@ -31,6 +34,30 @@ interface Sink {
   close(): void;
 }
 
+/** Identity sent with every call: label (config) + unique per-process key. */
+export interface BridgeIdentity {
+  sessionId: string;
+  bridgeId: string;
+  /** FF_ALLOW_CROSS_SESSION=1 in the BRIDGE env: allow explicit cross-tab writes. */
+  allowCrossSession: boolean;
+}
+
+const LOCK_PATH = "logs/.native-host.lock";
+
+function pidAlive(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export class NativeHostClient {
   private proc: ChildProcess | null = null;
   private socket: Socket | null = null;
@@ -38,59 +65,114 @@ export class NativeHostClient {
   private seq = 0;
   private pending = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }>();
 
+  constructor(private readonly identity: BridgeIdentity) {}
+
   async start(): Promise<void> {
     if (this.sink) return;
-    // 1. persistent host?
-    const tcp = await this.tryTcp();
-    if (tcp) {
-      this.socket = tcp;
-      this.sink = {
-        writeLine: (line) => void tcp.write(line + "\n"),
-        close: () => tcp.destroy(),
-      };
-      this.watchSocket(tcp);
-    } else {
-      // 2. spawn dev host over stdio.
-      const script = findHostScript();
-      const python = process.env.FF_NATIVE_PYTHON ?? "python3";
-      const proc = spawn(python, [script], { stdio: ["pipe", "pipe", "inherit"] });
-      this.proc = proc;
-      proc.on("error", (err) => this.failAll(err));
-      proc.on("exit", (code) =>
-        this.failAll(
-          new Error(
-            code === 3
-              ? `native host: port busy — another host holds this Firefox (1-session rule). Stop it first (ss -ltnp | grep 8765).`
-              : `native host exited (${code}); is the extension + host installed? see docs/native-plan.md`,
-          ),
-        ),
-      );
-      const rl = createInterface({ input: proc.stdout! });
-      rl.on("line", (line) => this.onLine(line));
-      this.sink = {
-        writeLine: (line) => {
-          proc.stdin!.write(line + "\n", (err) => {
-            if (err) this.failAll(err);
-          });
-        },
-        close: () => {
-          try {
-            proc.kill();
-          } catch {
-            /* already gone */
-          }
-        },
-      };
+    // 1. shared host already running?
+    let tcp = await this.tryTcp();
+    if (!tcp) {
+      // 2. start it atomically (only one bridge wins the lockfile).
+      if (await this.acquireHostLock()) {
+        this.spawnHost();
+      }
+      tcp = await this.waitForTcp(12_000);
     }
+    if (!tcp) {
+      throw new Error(
+        `native host did not start on TCP ${this.tcpPort()} within 12s. ` +
+          `Check: python3 native/host.py --standalone (logs/.native-host.lock).`,
+      );
+    }
+    this.socket = tcp;
+    this.sink = {
+      writeLine: (line) => void tcp.write(line + "\n"),
+      close: () => tcp.destroy(),
+    };
+    this.watchSocket(tcp);
     // Handshake: host must answer hello or we fail fast with setup hint.
     const hello = await this.rawCall("host.hello", {});
     if (!hello.ok) throw new Error(`native host hello failed: ${JSON.stringify(hello)}`);
   }
 
+  private tcpPort(): number {
+    return Number(process.env.FF_NATIVE_TCP_PORT ?? 8767);
+  }
+
+  /**
+   * Create logs/.native-host.lock with O_EXCL. Winner starts the host.
+   * A lock whose owner is dead is stale and removed (crashed bridge).
+   */
+  private async acquireHostLock(): Promise<boolean> {
+    await mkdir("logs", { recursive: true });
+    const claim = async (): Promise<boolean> => {
+      try {
+        const fh = await open(LOCK_PATH, "wx");
+        // Our own pid marks "starting"; overwritten with host pid below.
+        await fh.writeFile(String(process.pid));
+        await fh.close();
+        return true;
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === "EEXIST") return false;
+        throw err;
+      }
+    };
+    if (await claim()) return true;
+    let pid = 0;
+    try {
+      pid = Number((await readFile(LOCK_PATH, "utf8")).trim());
+    } catch {
+      /* unreadable: treat as stale */
+    }
+    if (pidAlive(pid)) return false; // another bridge is starting the host
+    await rm(LOCK_PATH, { force: true });
+    return claim();
+  }
+
+  private spawnHost(): void {
+    const script = findHostScript();
+    const python = process.env.FF_NATIVE_PYTHON ?? "python3";
+    const proc = spawn(python, [script, "--standalone"], {
+      detached: true,
+      stdio: ["ignore", "ignore", "inherit"],
+      env: {
+        ...process.env,
+        FF_NATIVE_WS_PORT: process.env.FF_NATIVE_WS_PORT ?? "8765",
+        FF_NATIVE_TCP_PORT: process.env.FF_NATIVE_TCP_PORT ?? "8767",
+      },
+    });
+    proc.on("error", (err) => this.failAll(err));
+    proc.on("exit", (code) => {
+      if (code === 3) return; // another host won the port — we attach to it
+      this.failAll(new Error(`native host exited (${code}); is the extension installed? see docs/native-plan.md`));
+    });
+    this.proc = proc;
+    proc.unref();
+    // Publish the host pid so `stack.sh stop` / operators can find it.
+    if (proc.pid) void (async () => {
+      try {
+        await new Promise((r) => setTimeout(r, 50));
+        const { writeFile } = await import("node:fs/promises");
+        await writeFile(LOCK_PATH, String(proc.pid));
+      } catch {
+        /* best effort */
+      }
+    })();
+  }
+
+  private async waitForTcp(timeoutMs: number): Promise<Socket | null> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      const sock = await this.tryTcp(300);
+      if (sock) return sock;
+      await sleep(250);
+    }
+    return null;
+  }
+
   private tryTcp(timeoutMs = 800): Promise<Socket | null> {
     return new Promise((resolve) => {
-      const port = Number(process.env.FF_NATIVE_TCP_PORT ?? 8767);
-      const sock = connect({ host: "127.0.0.1", port });
+      const sock = connect({ host: "127.0.0.1", port: this.tcpPort() });
       const done = (s: Socket | null) => {
         sock.removeAllListeners();
         resolve(s);
@@ -126,19 +208,18 @@ export class NativeHostClient {
     sock.on("error", (err) => this.failAll(err));
   }
 
+  /** Detach from the shared host. NEVER kill it: other sessions may use it. */
   async stop(): Promise<void> {
     const sink = this.sink;
     this.sink = null;
     this.socket = null;
-    const proc = this.proc;
-    this.proc = null;
     this.failAll(new Error("client stopped"));
     try {
       sink?.close();
     } catch {
       /* ignore */
     }
-    void proc;
+    this.proc = null;
   }
 
   async call(method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> {
@@ -159,7 +240,18 @@ export class NativeHostClient {
       const id = ++this.seq;
       this.pending.set(id, { resolve, reject });
       try {
-        sink.writeLine(JSON.stringify({ id, method, params }));
+        // The host keys tab ownership by bridgeId; SESSION_ID is only a
+        // human-readable label and MAY repeat across sessions.
+        sink.writeLine(JSON.stringify({
+          id,
+          method,
+          params: {
+            ...params,
+            sessionId: this.identity.sessionId,
+            bridgeId: this.identity.bridgeId,
+            allowCrossSession: this.identity.allowCrossSession,
+          },
+        }));
       } catch (err) {
         this.pending.delete(id);
         reject(err as Error);
@@ -180,7 +272,7 @@ export class NativeHostClient {
     }
     if (typeof msg.id !== "number") return;
     if (msg.id === 0 && msg.ok === false) {
-      // Host-level refusal (e.g. second bridge on a held session).
+      // Host-level refusal (malformed request, etc.) — never a normal reply.
       this.failAll(new Error(typeof msg.error === "string" ? msg.error : JSON.stringify(msg)));
       return;
     }

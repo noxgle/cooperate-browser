@@ -10,6 +10,11 @@
 # Przeglądarka zawsze ESR (plain-Release path reverted).
 #   scripts/stack.sh [--backend native|marionette] stop [--session-id handoff-1]
 #   scripts/stack.sh [--backend native|marionette] status [...]
+#   scripts/stack.sh host-stop   # zatrzymaj współdzielony host (wszystkie sesje!)
+#
+# Wiele sesji: host jest singletonem (logs/.native-host.lock). Pierwszy mostek
+# uruchamia go sam, kolejne tylko się podłączają po TCP 8767. stack.sh nie
+# spawnuje duplikatu, gdy porty już są zajęte.
 #
 # Zasady bezpieczeństwa PoC:
 # - nigdy nie zabija procesów, których sam nie wystartował (PID-y w logs/),
@@ -314,16 +319,22 @@ do_start_native() {
   echo "$!" >"$FF_PID_FILE"
   wait_for_proc "$(cat "$FF_PID_FILE")" 15 "Firefox" || exit 1
 
-  if port_listening "$NATIVE_WS_PORT" || port_listening "$NATIVE_TCP_PORT"; then
-    echo "BŁĄD: porty $NATIVE_WS_PORT/$NATIVE_TCP_PORT zajęte — inny host działa? Sprawdź status." >&2
+  local ws_up=0 tcp_up=0
+  port_listening "$NATIVE_WS_PORT" && ws_up=1
+  port_listening "$NATIVE_TCP_PORT" && tcp_up=1
+  if [[ "$ws_up" == "1" && "$tcp_up" == "1" ]]; then
+    echo "--   host już działa ($NATIVE_WS_PORT/$NATIVE_TCP_PORT) — podłączam się, nie spawnuję duplikatu."
+  elif [[ "$ws_up" != "$tcp_up" ]]; then
+    echo "BŁĄD: tylko jeden z portów $NATIVE_WS_PORT/$NATIVE_TCP_PORT słucha — host w stanie niepełnym. Sprawdź: scripts/stack.sh status" >&2
     exit 1
+  else
+    echo "Startuję hosta: python3 native/host.py --standalone"
+    FF_NATIVE_WS_PORT="$NATIVE_WS_PORT" FF_NATIVE_TCP_PORT="$NATIVE_TCP_PORT" \
+      nohup python3 "$repo_root/native/host.py" --standalone >"${STACK_DIR}/native-host.log" 2>&1 &
+    echo "$!" >"$HOST_PID_FILE"
+    wait_for_port "$NATIVE_WS_PORT" 10 "host-ws" || { echo "Log: tail ${STACK_DIR}/native-host.log" >&2; exit 1; }
+    wait_for_port "$NATIVE_TCP_PORT" 10 "host-tcp" || { echo "Log: tail ${STACK_DIR}/native-host.log" >&2; exit 1; }
   fi
-  echo "Startuję hosta: python3 native/host.py --standalone"
-  FF_NATIVE_WS_PORT="$NATIVE_WS_PORT" FF_NATIVE_TCP_PORT="$NATIVE_TCP_PORT" \
-    nohup python3 "$repo_root/native/host.py" --standalone >"${STACK_DIR}/native-host.log" 2>&1 &
-  echo "$!" >"$HOST_PID_FILE"
-  wait_for_port "$NATIVE_WS_PORT" 10 "host-ws" || { echo "Log: tail ${STACK_DIR}/native-host.log" >&2; exit 1; }
-  wait_for_port "$NATIVE_TCP_PORT" 10 "host-tcp" || { echo "Log: tail ${STACK_DIR}/native-host.log" >&2; exit 1; }
 
   start_bridge_native
 }
@@ -404,10 +415,30 @@ do_start() {
     npm start --prefix "$(dirname "$0")/.."
 }
 
+do_host_stop() {
+  local lock="logs/.native-host.lock" pid
+  if [[ ! -f "$lock" ]]; then
+    echo "--   brak $lock — współdzielony host nie został uruchomiony przez mostek."
+    return 0
+  fi
+  pid="$(cat "$lock" 2>/dev/null || true)"
+  if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
+    echo "--   host z lockfile nie żyje; usuwam stary lock."
+    rm -f "$lock"
+    return 0
+  fi
+  echo "UWAGA: zatrzymuję WSPÓŁDZIELONY host (PID $pid) — odłączą się WSZYSTKIE sesje MCP."
+  kill "$pid" 2>/dev/null || true
+  for _ in $(seq 1 10); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+  if kill -0 "$pid" 2>/dev/null; then echo "Wymuszam SIGKILL."; kill -9 "$pid" 2>/dev/null || true; fi
+  rm -f "$lock"
+}
+
 case "$CMD" in
   start) do_start ;;
   stop) do_stop ;;
   status) do_status ;;
+  host-stop) do_host_stop ;;
   help|-h|--help|"") usage ;;
-  *) echo "Nieznana komenda: $CMD (start|stop|status)" >&2; exit 2 ;;
+  *) echo "Nieznana komenda: $CMD (start|stop|status|host-stop)" >&2; exit 2 ;;
 esac

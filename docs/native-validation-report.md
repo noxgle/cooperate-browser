@@ -52,7 +52,9 @@ or a `navigator.webdriver === true` automation mode.
 - Chunk-limited MCP clients need small defaults (6000/150) + `maxNodes` +
   `jpeg`/`saveTo` screenshot paths (all shipped).
 - Limits that stayed limits: synthetic input (`isTrusted=false`), no
-  `about:` pages, no native AX tree, visible-tab screenshots, one session.
+  `about:` pages, no native AX tree, visible-tab screenshots. The old
+  "one session" limit was removed later for native (multi-session host,
+  see `docs/native-plan.md`); Marionette remains single-session.
 
 ## 4. Recommendation
 

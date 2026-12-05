@@ -1,7 +1,7 @@
 {
   "manifest_version": 2,
   "name": "Firefox Shared-Session MCP (native backend)",
-  "version": "0.2.0",
+  "version": "0.3.1",
   "description": "Privileged-side tabs bridge for the native MCP backend. No Marionette, no geckodriver; pages keep navigator.webdriver === false.",
   "browser_specific_settings": {
     "gecko": {
@@ -9,7 +9,7 @@
       "strict_min_version": "128.0"
     }
   },
-  "permissions": ["tabs", "webNavigation", "downloads", "alarms", "nativeMessaging", "<all_urls>", "ws://127.0.0.1/*"],
+  "permissions": ["tabs", "webNavigation", "downloads", "alarms", "nativeMessaging", "storage", "<all_urls>", "ws://127.0.0.1/*"],
   "background": {
     "scripts": ["background.js"],
     "persistent": true

@@ -1,99 +1,105 @@
-# Firefox shared-session MCP — start from scratch
+# Firefox shared-session MCP — multiple agents, one browser
 
-The AI agent works in the **same** Firefox instance as the human user, on a standard profile, without automation flags (`navigator.webdriver === false`).
+The AI agent works in the **same** Firefox instance as the human user, on a dedicated test profile, without automation flags (`navigator.webdriver === false`). Since 2026-12-05 several MCP bridge processes (several agent sessions) can share that one Firefox concurrently; each session owns its own tab.
 
 ## Requirements
 
-- Linux, Node.js ≥ 20.19, Python 3 + `websockets` (`pip install websockets`), curl, `wmctrl`/`xprop` (window focus, optional).
+- Linux, Node.js ≥ 20.19, Python 3 + `websockets` (`pip install websockets`), `wmctrl`/`xprop` (window focus, optional).
 - Separate **test profile** — the agent controls the attached profile (cookies, sessions). Never the main profile.
+- Firefox ESR with the native extension installed (see below). Plain Release is invisible to the bridge by design.
 
-## Quick start
+## Quick start (native backend — default)
 
 ```bash
-# 1. Install dependencies
 npm install
-
-# 2. Start Firefox with Marionette (default backend)
-firefox --marionette --marionette-port 2828 -P esr-shared &
-
-# 3. Start geckodriver
-geckodriver --connect-existing --marionette-port 2828 --port 4444 &
-
-# 4. Start the MCP bridge
-npm run start
+npm run build
+scripts/install-esr.sh install             # ESR + test profile + policies.json + extension 0.3.1
+scripts/install-esr.sh status
+~/.local/bin/firefox-esr --profile profiles/esr-shared &
+FF_BACKEND=native npm run start            # MCP bridge on stdio
 ```
 
-Or use the `stack.sh` script:
+Or use the stack supervisor (starts Firefox, host and bridge; `Ctrl+C` stops the bridge):
 
 ```bash
-scripts/stack.sh start
-scripts/stack.sh stop
-scripts/stack.sh status
+scripts/stack.sh --backend native start
+scripts/stack.sh --backend native status
+scripts/stack.sh --backend native stop
 ```
+
+The Python host is a **singleton**: the first bridge starts `native/host.py --standalone` and records its PID in `logs/.native-host.lock`; later bridges attach over TCP `127.0.0.1:8767`. You do not need to start the host manually. To stop the shared host (disconnects ALL sessions): `scripts/stack.sh host-stop`.
+
+## Multiple agent sessions (native only)
+
+Register the SAME MCP entry in every client — no per-session configuration is needed:
+
+```json
+"firefox-shared": {
+  "command": "node",
+  "args": ["/path-to-repo/dist/src/index.js"],
+  "env": {
+    "SESSION_ID": "one-manual-1",
+    "FF_PROFILE": "esr-shared",
+    "MAX_SNAPSHOT_NODES": "80",
+    "MAX_TEXT_CHARS": "15000",
+    "FF_HEADLESS": "0"
+  },
+  "enabled": true
+}
+```
+
+- `SESSION_ID` is a human label and **may repeat**. Each bridge process generates its own `bridgeId` (UUID), which is the real tab-ownership key.
+- The extension keeps `bridgeId → tabId` in `browser.storage.session`, so ownership survives background-page restarts. The first session claims the human's unowned active tab; later sessions get fresh `about:blank` tabs.
+- `browser_status` / `get_browser_state` show `sessionLabel`, `bridgeId`, `myTabId` and the list of attached `sessions`. Session logs get a `-<pid>` suffix so identical labels do not merge logs.
+- A call with an explicit `tabId` owned by another session is refused; set `FF_ALLOW_CROSS_SESSION=1` in the **bridge env** (MCP config) to allow it.
+- `launch_browser` is attach-first: if a matching ESR already runs, it returns `attached:true` instead of opening a second window.
+- All extension traffic is serialized in the host; a long `wait_*` in one session delays the others. Parallel drivers/DevTools are outside the model.
+- Full manual protocol: [`tests/scenarios/multi-session.md`](tests/scenarios/multi-session.md).
 
 ## Backend: Marionette vs Native
 
-### Marionette (default, regression oracle)
-- Requires `--marionette` and geckodriver (`--connect-existing`).
-- Full functionality: trusted input, full accessibility tree, all operations.
-- Used as a reference point (parity) for Native.
-
-### Native (F1–F5 complete, production-ready)
+### Native (default; F1–F5 complete)
 - No `--marionette`, no geckodriver, `navigator.webdriver === false`.
-- WebExtension (MV3) → Python WebSocket host → MCP bridge.
-- Parity 12/12 with Marionette (tabs, nav, page, interaction, waits, screenshot, downloads).
-- **Limitations:** synthetic input (`isTrusted=false`), no `about:` pages, visible-tab screenshots only.
+- WebExtension (MV2 persistent background) → Python WebSocket host → MCP bridge (NDJSON over TCP).
+- **Multiple sessions** on one Firefox, one tab per session (see above).
+- Limitations: synthetic input (`isTrusted=false`), no `about:` pages, visible-tab screenshots only.
+
+### Marionette (regression oracle, single-session)
+- Requires `firefox --marionette --marionette-port 2828` + `geckodriver --connect-existing --port 4444`.
+- Full functionality (trusted input, native accessibility tree), used as the parity reference.
+- Only ONE bridge per Firefox: a second WebDriver session gets `Session is already started`. Not suitable for multi-agent work.
 
 ```bash
-# Start native:
-FF_BACKEND=native npm run start
-# OR
-scripts/stack.sh --backend native start
+# Marionette (manual):
+firefox --marionette --marionette-port 2828 -P esr-shared &
+geckodriver --connect-existing --marionette-port 2828 --port 4444 &
+FF_BACKEND=marionette npm run start
 ```
 
-## ESR Installation (recommended)
+## ESR installation (recommended)
+
+`scripts/install-esr.sh install` is idempotent: user-local ESR under `~/apps` (no sudo), dedicated test profile, signatures-off pref, versioned XPI, `policies.json` force-install, headless native verification. No AMO needed.
+
+Extension **0.3.1** adds the `storage` permission (per-session tab map). `scripts/pack-extension.py` bakes `FF_NATIVE_WS_PORT` (default `8765`) into `background.js`; a leftover `__WS_PORT__` placeholder means the extension will never connect. Repack/reinstall after changing the extension or port:
 
 ```bash
-scripts/install-esr.sh install   # Firefox ESR user-local (~/apps, no sudo)
-scripts/install-esr.sh status    # everything OK?
-firefox-esr --profile profiles/esr-shared &
-FF_BACKEND=native npm run start
-```
-
-The script downloads ESR 140.16.0 (SHA256-verified), creates profile `profiles/esr-shared`, installs the extension via `policies.json` (force_install). No AMO, no signatures, fully automated.
-
-## Agent (MCP config) — pełna instrukcja: [`docs/agent-setup.md`](docs/agent-setup.md)
-
-MCP entry (stdio, spawns its own bridge):
-```json
-{
-  "mcpServers": {
-    "firefox-shared": {
-      "command": "node",
-      "args": ["/path-to-repo/dist/src/index.js"],
-      "env": {
-        "SESSION_ID": "work-1",
-        "FF_PROFILE": "esr-shared",
-        "MAX_SNAPSHOT_NODES": "80",
-        "MAX_TEXT_CHARS": "3000"
-      }
-    }
-  }
-}
+python3 scripts/pack-extension.py --out dist/ffmcp-native-esr.xpi
+scripts/install-esr.sh install     # repacks + rewrites policies + verifies
+# restart the ESR test browser so it picks up the new XPI
 ```
 
 ## Agent loop
 
-`get_browser_state` → `list_tabs` → `activate_tab` → `get_visible_text` → `find_elements` → `click`/`type`/`fill` → `wait_*` → verify.
+`get_browser_state` → `list_tabs` → `open_tab`/`activate_tab` → `get_visible_text` → `find_elements` → `click`/`type`/`fill` → `wait_*` → verify.
 
-Element UIDs live for one snapshot — after navigation, run `find_elements` again.
+Element UIDs live for one snapshot — after navigation, run `find_elements` again. Work in the tab returned as `myTabId`; passing another session's `tabId` is refused by default.
 
 ## Further reading
 
-- [`AGENTS.md`](AGENTS.md) — OpenCode agent instructions
+- [`AGENTS.md`](AGENTS.md) — OpenCode agent instructions and multi-session rules
+- [`docs/agent-setup.md`](docs/agent-setup.md) — detailed MCP client setup
 - [`native/README.md`](native/README.md) — native backend, host, limitations
-- [`docs/native-plan.md`](docs/native-plan.md) — F0–F5 phases, decisions
+- [`docs/native-plan.md`](docs/native-plan.md) — F0–F5 phases, decisions, multi-session design
 - [`docs/limitations.md`](docs/limitations.md) — live limitations
-- [`docs/validation-report.md`](docs/validation-report.md) — validation results
-- [`tests/scenarios/`](tests/scenarios/) — validation scenarios
+- [`tests/scenarios/multi-session.md`](tests/scenarios/multi-session.md) — two-session manual test
 - [`TODO.md`](TODO.md) — planned work

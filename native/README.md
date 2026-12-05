@@ -76,6 +76,11 @@ Daily: `firefox-esr --profile profiles/esr-shared` (plain GUI, no flags)
 Release + `about:debugging` stays dev-only (temporary addons vanish).
 Host autostart (systemd user unit) still open (see native-plan).
 
+Upgrade note: extension 0.3.0 adds the `storage` permission (per-session tab
+ownership). Repack/reinstall it (`scripts/pack-extension.py` +
+`scripts/install-esr.sh install`) or reload the temporary add-on — an old
+0.2.0 install will not keep the session→tab map across background restarts.
+
 ## Hard limits (F0 verdict, do not work around)
 
 - Input is synthetic JS events (`isTrusted=false`); trusted widget input
@@ -83,4 +88,7 @@ Host autostart (systemd user unit) still open (see native-plan).
   in Firefox, 9 years NEW).
 - No `about:`/system pages (match patterns), no native AX tree (DOM/ARIA
   adapter reused), visible-tab screenshots only.
-- One extension↔host connection at a time (same 1-session rule as Marionette).
+- One extension↔host socket, but **many MCP bridges** share it: the host is a
+  multi-session multiplexer. Each bridge has a unique `bridgeId` and owns one
+  tab; `SESSION_ID` is only a label and may repeat across sessions.
+  Marionette remains single-session (geckodriver holds one WebDriver session).

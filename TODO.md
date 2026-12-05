@@ -43,7 +43,8 @@
 - [x] Multi-instance guard (`instanceAmbiguous`, `xprop _NET_WM_PID`)
 - [x] Orphan-host auto-recovery (120s silent exit)
 - [x] `launch_browser` (agent starts new Firefox)
-- [x] `browser_status` shows backend info
+- [x] `browser_status` shows backend info (+ `bridgeId`, `myTabId`, `sessions`)
+- [x] Multi-session native host (N bridges → 1 Firefox, own tab per bridge)
 - [x] Session logging (`session-log.ts`, JSONL, sensitive info redaction)
 - [x] Parity test suite (12/12 passed)
 - [x] Unit tests (21/21 passed)
@@ -56,7 +57,8 @@
 - [ ] `&amp;lt;all_urls&amp;gt;` permission prompt optimization (narrow to allowlist)
 - [ ] `downloads` upload API (`downloads.download`)
 - [ ] BiDi events replace DOM polling (`wait_for_dom_change`)
-- [ ] Multi-client reconnect/lock
+- [x] Multi-client reconnect/lock (singleton host + atomic lockfile + per-bridge tabs)
+- [ ] Per-session tab persistence across full Firefox restart (map is pruned when tabs close)
 - [ ] Better snapshot: frames, more ARIA roles
 
 ### Priority: Low

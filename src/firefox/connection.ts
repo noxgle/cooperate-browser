@@ -27,6 +27,16 @@ export interface ConnectionStatus {
    * Single-instance discipline cannot be verified: confirm visually.
    */
   instanceUnknown?: boolean;
+  /** SESSION_ID label from this bridge's MCP config (may repeat). */
+  sessionLabel?: string;
+  /** Unique per-process id; the ownership key for this session's tab. */
+  bridgeId?: string;
+  /** Tab currently owned by this bridge (native backend only). */
+  myTabId?: string;
+  /** True once the extension WS is connected (host is always local). */
+  extensionConnected?: boolean;
+  /** All bridges attached to the shared host (native backend only). */
+  sessions?: Array<{ bridgeId: string; label: string; tabId?: string; url?: string }>;
 }
 
 let driver: WebDriver | null = null;
