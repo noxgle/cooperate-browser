@@ -1,0 +1,56 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20.19.0'   # minimum supported (package.json engines)
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python3 -m pip install --upgrade pip
+          python3 -m pip install websockets
+          npm ci
+
+      - name: Build, typecheck, unit tests
+        run: |
+          npm run build
+          npm run typecheck
+          npm test
+
+      - name: Static guards (extension + host + XPI)
+        run: |
+          python3 -m py_compile native/host.py
+          node --check native/extension/background.js
+          python3 scripts/pack-extension.py --out /tmp/ffmcp-ci.xpi
+          python3 - <<'PY'
+          import json, zipfile
+          z = zipfile.ZipFile('/tmp/ffmcp-ci.xpi')
+          m = json.loads(z.read('manifest.json'))
+          assert 'storage' in m['permissions'], m['permissions']
+          assert m['version'] == '0.3.1', m['version']
+          bg = z.read('background.js').decode()
+          assert '__WS_PORT__' not in bg, 'unbaked WS port placeholder'
+          assert 'ws://127.0.0.1:8765' in bg, 'WS port not baked'
+          print('XPI guards OK:', m['version'])
+          PY
+
+      - name: Host multi-session smoke (no browser needed)
+        run: python3 tests/host-multisession.py

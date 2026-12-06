@@ -21,6 +21,8 @@ PoC / research stage. **NOT for production use.**
 | Firefox | ESR 140+ (recommended) or Release |
 | `npm` | for building and running the bridge |
 
+Verified host (2026-12-05/06): Linux Mint 22.3 / Ubuntu `noble`, kernel 6.8 x86_64, Node 20.20.2, Python 3.12.2 + websockets 15.0.1, Firefox ESR 153.8.0esr, geckodriver 0.36.0, X11 `:0` + `wmctrl`/`xprop`. See [`README.md`](README.md#verified-environment) for the full table and untested platforms (macOS/Windows/Wayland-only).
+
 ---
 
 ## Quick start (Native backend — default)

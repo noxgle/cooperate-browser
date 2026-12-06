@@ -12,6 +12,7 @@ This file is normative for the PoC: anything here is a boundary, not a roadmap.
 - Limits observed on the `one` client side (0.1.41), not the bridge: image from `screenshot` (base64 PNG) exceeds preview chunking (`Separator is not found, and chunk exceed the limit`); closing `one run` throws `RuntimeError: Event loop is closed` and a false exit code despite task completion. Inspector/Claude do not have these limits.
 - `--allow-system-access` (FF 138+) for parent-process/UI automation is **not** used by the PoC; browser-chrome control is out of scope.
 - Profile lock: never open the same profile in two Firefox processes. `--connect-existing` does not create a process, which is exactly why it preserves the hypothesis; a second `firefox -P same` would fail/lock.
+- Platform verified live: Linux x86_64 (Mint 22.3 / Ubuntu noble, kernel 6.8, Node 20.20.2, Python 3.12.2, ESR 153.8.0esr). A plain Release Firefox ran alongside the test ESR without being seen by the bridge — by design, not an ambiguity failure. macOS/Windows/Wayland-only are untested; `/proc` scan and `wmctrl`/`xprop` focus require Linux/X11 (headless mode needs neither).
 
 ## Inspection / interaction
 

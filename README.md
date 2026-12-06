@@ -8,6 +8,21 @@ The AI agent works in the **same** Firefox instance as the human user, on a dedi
 - Separate **test profile** — the agent controls the attached profile (cookies, sessions). Never the main profile.
 - Firefox ESR with the native extension installed (see below). Plain Release is invisible to the bridge by design.
 
+## Verified environment
+
+Tested on the developer host (2026-12-05/06), native backend with multiple concurrent MCP sessions:
+
+| Component | Version / value |
+|---|---|
+| OS | Linux Mint 22.3 (Zena), Ubuntu `noble` base, kernel 6.8.0-151-generic, x86_64 |
+| Node / npm | 20.20.2 / 10.8.2 (minimum: Node 20.19) |
+| Python | 3.12.2 + `websockets` 15.0.1 |
+| Firefox | ESR 153.8.0esr (manifest `strict_min_version: 128`; `install-esr.sh` defaults to 140.16.0) |
+| geckodriver | 0.36.0 — only for the Marionette parity oracle |
+| GUI focus | X11 `DISPLAY=:0` with `wmctrl` + `xprop` (optional; `--headless` works without X) |
+
+Not tested: macOS, Windows, Wayland-only sessions without X11 compatibility. The bridge is Linux-only by design (process scan via `/proc`, host-side `wmctrl`/`xprop`). A plain Release Firefox may run alongside the test ESR — it is deliberately invisible to the bridge.
+
 ## Quick start (native backend — default)
 
 ```bash
