@@ -415,17 +415,41 @@ do_start() {
     npm start --prefix "$(dirname "$0")/.."
 }
 
-do_host_stop() {
-  local lock="logs/.native-host.lock" pid
-  if [[ ! -f "$lock" ]]; then
-    echo "--   brak $lock — współdzielony host nie został uruchomiony przez mostek."
-    return 0
+host_pid_by_port() {
+  # Lockfile can go stale (crashed bridge); the listening socket is the
+  # authoritative source for a running standalone host.
+  local line pid=""
+  if command -v ss >/dev/null 2>&1; then
+    line="$(ss -ltnp 2>/dev/null | grep -E "127\.0\.0\.1:${1}[[:space:]]" | head -1 || true)"
+    pid="$(printf '%s' "$line" | grep -oE 'pid=[0-9]+' | head -1 | cut -d= -f2 || true)"
   fi
+  echo "$pid"
+}
+
+is_our_host() {
+  # Safety: never SIGTERM a PID that is not OUR host.py --standalone.
+  local pid="$1"
+  [[ -r "/proc/$pid/cmdline" ]] || return 1
+  tr '\0' ' ' < "/proc/$pid/cmdline" | grep -q 'host.py.*--standalone'
+}
+
+do_host_stop() {
+  local lock="logs/.native-host.lock" pid by_port
   pid="$(cat "$lock" 2>/dev/null || true)"
-  if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null; then
-    echo "--   host z lockfile nie żyje; usuwam stary lock."
-    rm -f "$lock"
-    return 0
+  if [[ -z "$pid" ]] || ! kill -0 "$pid" 2>/dev/null || ! is_our_host "$pid"; then
+    by_port="$(host_pid_by_port "$NATIVE_WS_PORT")"
+    if [[ -n "$by_port" ]] && is_our_host "$by_port"; then
+      echo "--   lockfile nie wskazuje na żywego hosta; znalazłem go po porcie: $by_port"
+      pid="$by_port"
+    else
+      echo "--   brak działającego hosta do zatrzymania."
+      rm -f "$lock"
+      return 0
+    fi
+  fi
+  if ! is_our_host "$pid"; then
+    echo "BŁĄD: PID $pid nie jest host.py --standalone — nie zabijam obcego procesu." >&2
+    return 1
   fi
   echo "UWAGA: zatrzymuję WSPÓŁDZIELONY host (PID $pid) — odłączą się WSZYSTKIE sesje MCP."
   kill "$pid" 2>/dev/null || true

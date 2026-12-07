@@ -42,7 +42,15 @@ scripts/stack.sh --backend native status
 scripts/stack.sh --backend native stop
 ```
 
-The Python host is a **singleton**: the first bridge starts `native/host.py --standalone` and records its PID in `logs/.native-host.lock`; later bridges attach over TCP `127.0.0.1:8767`. You do not need to start the host manually. To stop the shared host (disconnects ALL sessions): `scripts/stack.sh host-stop`.
+The Python host is a **singleton**: the first bridge starts `native/host.py --standalone`, writes diagnostics to `logs/native-host.log` and records its PID in `logs/.native-host.lock`; later bridges attach over TCP `127.0.0.1:8767`. You do not need to start the host manually. To stop the shared host (disconnects ALL sessions): `scripts/stack.sh host-stop` — it locates the process by listening port even when the lockfile is stale.
+
+Recovery if a client shows `[!] firefox-shared` while `host.py` is still running: an older bridge may have started the host with an inherited stderr pipe whose reader has since died, so the host accepts connections but never replies. Restart it with a durable log, then restart the MCP client session:
+
+```bash
+scripts/stack.sh host-stop
+nohup python3 native/host.py --standalone >> logs/native-host.log 2>&1 &
+echo $! > logs/.native-host.lock
+```
 
 ## Multiple agent sessions (native only)
 

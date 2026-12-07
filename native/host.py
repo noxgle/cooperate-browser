@@ -26,12 +26,27 @@ import re
 import sys
 import uuid
 
+
+def log(msg: str) -> None:
+    """Diagnostics must never kill a handler.
+
+    A detached host inherits the stub's stderr. When that MCP client exits,
+    the pipe's read end disappears and print() raises BrokenPipeError. In the
+    past this happened INSIDE on_bridge() before reading the first request,
+    so every bridge got an empty reply and the MCP server showed as [!].
+    """
+    try:
+        print(msg, file=sys.stderr)
+    except (BrokenPipeError, OSError, ValueError):
+        pass
+
+
 WS_PORT = int(os.environ.get("FF_NATIVE_WS_PORT", "8765"))
 
 try:
     import websockets
 except ImportError:
-    print("native host needs the 'websockets' package: pip install websockets", file=sys.stderr)
+    log("native host needs the 'websockets' package: pip install websockets")
     sys.exit(2)
 
 
@@ -85,7 +100,7 @@ class Host:
                 await ws.send(json.dumps({"id": 0, "ok": False, "error": "another extension connection already holds the session"}))
                 await ws.close()
                 return
-            print(f"[ffmcp-host] taking over from silent socket (idle {idle_for:.0f}s)", file=sys.stderr)
+            log(f"[ffmcp-host] taking over from silent socket (idle {idle_for:.0f}s)")
             try:
                 await self.ext_ws.close()
             except Exception:
@@ -94,7 +109,7 @@ class Host:
         self.ext_ws = ws
         self.ext_last_activity = self.loop.time()
         self.ext_ready.set()
-        print("[ffmcp-host] extension connected", file=sys.stderr)
+        log("[ffmcp-host] extension connected")
         hb = asyncio.create_task(self._heartbeat(ws))
         try:
             async for raw in ws:
@@ -111,7 +126,7 @@ class Host:
                 # string from a buggy peer) must not crash this handler —
                 # that crash killed the socket every heartbeat cycle.
                 if not isinstance(msg, dict):
-                    print(f"[ffmcp-host] dropping non-object frame: {str(raw)[:80]}", file=sys.stderr)
+                    log(f"[ffmcp-host] dropping non-object frame: {str(raw)[:80]}")
                     continue
                 # Extension pushes its session->tab map on every mutation.
                 # No id: informative frame, never a reply to a bridge call.
@@ -149,7 +164,7 @@ class Host:
                 code = ws.close_code
             except Exception:
                 code = "?"
-            print(f"[ffmcp-host] extension disconnected (code={code})", file=sys.stderr)
+            log(f"[ffmcp-host] extension disconnected (code={code})")
 
     async def _heartbeat(self, ws):
         # Application-level heartbeat (NOT websocket ping frames: background
@@ -185,11 +200,11 @@ class Host:
             reader = asyncio.StreamReader(limit=self.LINE_LIMIT)
             await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), sys.stdin.buffer)
         except Exception as exc:
-            print(f"[ffmcp-host] no stdio pipe ({exc}); use --standalone for service mode", file=sys.stderr)
+            log(f"[ffmcp-host] no stdio pipe ({exc}); use --standalone for service mode")
             return
         token = "stdio-" + uuid.uuid4().hex[:8]
         self.bridges[token] = BridgeConn(token, sys.stdout, stdio=True)
-        print(f"[ffmcp-host] stdio bridge attached ({token})", file=sys.stderr)
+        log(f"[ffmcp-host] stdio bridge attached ({token})")
         idle_since = self.loop.time()
         while True:
             # Orphan reap: a stdio host whose bridge died WITHOUT closing
@@ -214,7 +229,7 @@ class Host:
             if line == b"":
                 break  # EOF: bridge went away cleanly
             if self.loop.time() - idle_since > 120 and os.getppid() == 1:
-                print("[ffmcp-host] orphaned (ppid 1) and idle: exiting", file=sys.stderr)
+                log("[ffmcp-host] orphaned (ppid 1) and idle: exiting")
                 break
         await self.release_bridge(token)
         # stdin closed: terminate so a fresh spawned host can take over
@@ -373,7 +388,7 @@ class Host:
             conn = BridgeConn(token, writer)
             conn.last_activity = self.loop.time()
             self.bridges[token] = conn
-            print(f"[ffmcp-host] bridge attached from {peer} ({token})", file=sys.stderr)
+            log(f"[ffmcp-host] bridge attached from {peer} ({token})")
             try:
                 while True:
                     line = await reader.readline()
@@ -398,12 +413,12 @@ class Host:
                     writer.close()
                 except Exception:
                     pass
-                print(f"[ffmcp-host] bridge detached ({peer})", file=sys.stderr)
+                log(f"[ffmcp-host] bridge detached ({peer})")
 
         self.tcp_server = await asyncio.start_server(
             on_bridge, "127.0.0.1", TCP_PORT, limit=Host.LINE_LIMIT,
         )
-        print(f"[ffmcp-host] tcp bridges on 127.0.0.1:{TCP_PORT} (multi-session)", file=sys.stderr)
+        log(f"[ffmcp-host] tcp bridges on 127.0.0.1:{TCP_PORT} (multi-session)")
 
 def visible_pid_count():
     """How many PIDs can we see at all — sandbox detector (<20 = hidden /proc)."""
@@ -594,21 +609,20 @@ async def main():
     except OSError:
         # One host owns the extension socket; many bridges attach over TCP.
         # No traceback — print who holds the port so the operator can decide.
-        print(
+        log(
             f"[ffmcp-host] port 127.0.0.1:{WS_PORT} busy — another host already "
             f"serves this Firefox (check: ss -ltnp | grep {WS_PORT}). MCP bridges "
             f"should attach over TCP 127.0.0.1:{TCP_PORT}; do not spawn a second host.",
-            file=sys.stderr,
         )
         sys.exit(3)
     async with server:
-        print(f"[ffmcp-host] ws on 127.0.0.1:{WS_PORT}", file=sys.stderr)
+        log(f"[ffmcp-host] ws on 127.0.0.1:{WS_PORT}")
         if standalone:
             # Service mode: no stdio owner; bridges attach over TCP.
             await host.serve_tcp()
             await asyncio.Event().wait()  # serve_tcp registers; run forever
         else:
-            print("[ffmcp-host] stdio to bridge", file=sys.stderr)
+            log("[ffmcp-host] stdio to bridge")
             await host.serve_stdio()
 
 

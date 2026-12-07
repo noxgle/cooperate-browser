@@ -132,9 +132,55 @@ async def main():
         print(f"host log: {log.name}")
 
 
+async def broken_stderr_scenario():
+    """Regression: a host orphaned by a dead MCP client must still answer.
+
+    The old code inherited the bridge's stderr pipe. When that client died,
+    print() in on_bridge() raised BrokenPipeError BEFORE reading the request;
+    the host stayed alive but every bridge got an empty reply ([!] in one).
+    """
+    ws_port, tcp_port = free_port(), free_port()
+    env = {
+        **os.environ,
+        "FF_NATIVE_WS_PORT": str(ws_port),
+        "FF_NATIVE_TCP_PORT": str(tcp_port),
+    }
+    read_fd, write_fd = os.pipe()
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable, str(HOST), "--standalone",
+        env=env,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=write_fd,
+    )
+    os.close(write_fd)
+    os.close(read_fd)  # nobody will ever read the host's diagnostics
+    try:
+        await wait_tcp(tcp_port)
+        reader, writer = await asyncio.open_connection("127.0.0.1", tcp_port)
+        writer.write((json.dumps({
+            "id": 7, "method": "host.hello",
+            "params": {"sessionId": "orphan", "bridgeId": "orphan-1"},
+        }) + "\n").encode())
+        await writer.drain()
+        line = await asyncio.wait_for(reader.readline(), 5)
+        assert line, "host closed the connection instead of replying"
+        reply = json.loads(line)
+        assert reply["id"] == 7 and reply.get("ok") is True, reply
+        print("PASS: host answers with a dead stderr pipe (no '[!]' bridge)")
+        writer.close()
+    finally:
+        proc.terminate()
+        try:
+            await asyncio.wait_for(proc.wait(), 5)
+        except asyncio.TimeoutError:
+            proc.kill()
+
+
 if __name__ == "__main__":
     try:
         asyncio.run(main())
+        asyncio.run(broken_stderr_scenario())
     except Exception as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         sys.exit(1)

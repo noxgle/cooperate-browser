@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdir, open, readFile, rm } from "node:fs/promises";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -43,6 +43,19 @@ export interface BridgeIdentity {
 }
 
 const LOCK_PATH = "logs/.native-host.lock";
+/** Host diagnostics go to a file, never to the spawning MCP client's stderr. */
+const HOST_LOG_PATH = "logs/native-host.log";
+
+/** Does a PID recorded in the lockfile really belong to our host? */
+async function isStandaloneHost(pid: number): Promise<boolean> {
+  if (process.platform !== "linux") return true; // no /proc: fail open
+  try {
+    const cmdline = await readFile(`/proc/${pid}/cmdline`, "utf8");
+    return cmdline.includes("host.py") && cmdline.includes("--standalone");
+  } catch {
+    return false;
+  }
+}
 
 function pidAlive(pid: number): boolean {
   if (!Number.isInteger(pid) || pid <= 0) return false;
@@ -124,7 +137,9 @@ export class NativeHostClient {
     } catch {
       /* unreadable: treat as stale */
     }
-    if (pidAlive(pid)) return false; // another bridge is starting the host
+    // A live PID only counts when it is OUR host: a stale lock from a dead
+    // bridge (or a recycled PID) must not block a fresh start forever.
+    if (pidAlive(pid) && (await isStandaloneHost(pid))) return false;
     await rm(LOCK_PATH, { force: true });
     return claim();
   }
@@ -132,15 +147,27 @@ export class NativeHostClient {
   private spawnHost(): void {
     const script = findHostScript();
     const python = process.env.FF_NATIVE_PYTHON ?? "python3";
+    // NEVER inherit the bridge's stderr: when that MCP client exits, the
+    // pipe reader disappears and every host log write raises BrokenPipeError
+    // inside on_bridge(), so the host accepts TCP connections but answers
+    // nothing. A detached host needs its own durable log destination.
+    let logFd: number | undefined;
+    try {
+      mkdirSync("logs", { recursive: true });
+      logFd = openSync(HOST_LOG_PATH, "a");
+    } catch {
+      logFd = undefined; // fall back to /dev/null, never to a parent pipe
+    }
     const proc = spawn(python, [script, "--standalone"], {
       detached: true,
-      stdio: ["ignore", "ignore", "inherit"],
+      stdio: ["ignore", "ignore", logFd ?? "ignore"],
       env: {
         ...process.env,
         FF_NATIVE_WS_PORT: process.env.FF_NATIVE_WS_PORT ?? "8765",
         FF_NATIVE_TCP_PORT: process.env.FF_NATIVE_TCP_PORT ?? "8767",
       },
     });
+    if (logFd !== undefined) closeSync(logFd); // child keeps its own fd
     proc.on("error", (err) => this.failAll(err));
     proc.on("exit", (code) => {
       if (code === 3) return; // another host won the port — we attach to it
@@ -148,16 +175,15 @@ export class NativeHostClient {
     });
     this.proc = proc;
     proc.unref();
-    // Publish the host pid so `stack.sh stop` / operators can find it.
-    if (proc.pid) void (async () => {
+    // Publish the host pid synchronously, so a stale lock cannot survive a
+    // crash between spawning the host and an async lockfile update.
+    if (proc.pid) {
       try {
-        await new Promise((r) => setTimeout(r, 50));
-        const { writeFile } = await import("node:fs/promises");
-        await writeFile(LOCK_PATH, String(proc.pid));
+        writeFileSync(LOCK_PATH, String(proc.pid));
       } catch {
         /* best effort */
       }
-    })();
+    }
   }
 
   private async waitForTcp(timeoutMs: number): Promise<Socket | null> {
